@@ -1,24 +1,26 @@
 export const reportGroups = {
   financial: {
     label: 'Financial reports',
+    urdu: 'مالیاتی رپورٹس',
     entries: [
-      ['voucher-printing', 'Voucher printing'],
-      ['cash-statement', 'Cash statement'],
-      ['account-ledger', 'Account ledger'],
-      ['trial-balance', 'Trial balance'],
-      ['sub-trial-balance', 'Sub trial balance'],
-      ['cash-recovery', 'Cash-wise recovery reports'],
-      ['profit-loss', 'Profit and loss reports'],
+      ['voucher-printing', 'Voucher printing', 'واؤچر پرنٹنگ'],
+      ['cash-statement', 'Cash statement', 'نقد روزنامچہ'],
+      ['account-ledger', 'Account ledger', 'کھاتہ لیجر'],
+      ['trial-balance', 'Trial balance', 'میزان آزمائشی'],
+      ['sub-trial-balance', 'Sub trial balance', 'گروپ وار میزان'],
+      ['cash-recovery', 'Cash-wise recovery', 'اکاؤنٹ وار وصولی'],
+      ['profit-loss', 'Profit and loss', 'نفع و نقصان'],
     ],
   },
   inventory: {
     label: 'Inventory reports',
+    urdu: 'اسٹاک رپورٹس',
     entries: [
-      ['stock-summary', 'Stock summary'],
-      ['stock-value', 'Stock summary with value'],
-      ['item-ledger', 'Item ledger'],
-      ['purchase-details', 'Purchase / purchase return details'],
-      ['sale-details', 'Sale / sale return details'],
+      ['stock-summary', 'Stock summary', 'اسٹاک کا خلاصہ'],
+      ['stock-value', 'Stock summary with value', 'اسٹاک کی مقدار و مالیت'],
+      ['item-ledger', 'Item ledger', 'آئٹم لیجر'],
+      ['purchase-details', 'Purchase / purchase return details', 'خریداری اور واپسی کی تفصیل'],
+      ['sale-details', 'Sale / sale return details', 'فروخت اور واپسی کی تفصیل'],
     ],
   },
 };

@@ -1,0 +1,215 @@
+import { printRecord } from './entry-ui.js';
+import { reportGroups } from './guides.js';
+import { kindLabels, label, reportTables } from './report-tables.js';
+
+const filtersByReport = {
+  'voucher-printing': ['from', 'to', 'kind', 'voucher'],
+  'cash-statement': ['from', 'to', 'account', 'search'],
+  'cash-recovery': ['from', 'to', 'account', 'party'],
+  'account-ledger': ['account', 'from', 'to'],
+  'trial-balance': ['asOf'],
+  'sub-trial-balance': ['asOf', 'group'],
+  'profit-loss': ['year'],
+  'stock-summary': ['warehouse'],
+  'stock-value': ['warehouse'],
+  'item-ledger': ['item', 'warehouse', 'stock', 'from', 'to'],
+  'purchase-details': ['from', 'to', 'party', 'warehouse', 'kind'],
+  'sale-details': ['from', 'to', 'party', 'warehouse', 'kind'],
+};
+
+const filterLabels = {
+  from: ['From date', 'ابتدائی تاریخ'], to: ['To date', 'آخری تاریخ'], asOf: ['As of date', 'تا تاریخ'],
+  account: ['Account', 'کھاتہ'], party: ['Party', 'پارٹی'], warehouse: ['Warehouse', 'گودام'],
+  item: ['Item', 'آئٹم'], stock: ['Stock type', 'اسٹاک کی قسم'], group: ['Account group', 'کھاتہ گروپ'],
+  year: ['Financial year', 'مالی سال'], kind: ['Document type', 'دستاویز کی قسم'], voucher: ['Voucher', 'واؤچر'],
+  search: ['Find a party or voucher', 'پارٹی یا واؤچر تلاش کریں'],
+};
+
+const allOptions = {
+  account: ['All cash and bank accounts', 'تمام نقد اور بینک کھاتے'], party: ['All parties', 'تمام پارٹیاں'],
+  warehouse: ['All warehouses', 'تمام گودام'], group: ['All account groups', 'تمام کھاتہ گروپ'],
+  kind: ['All document types', 'دستاویزات کی تمام اقسام'], voucher: ['All vouchers', 'تمام واؤچرز'],
+};
+
+const kindsByReport = {
+  'voucher-printing': ['receipt', 'payment', 'opening', 'journal', 'transfer'],
+  'purchase-details': ['purchase', 'purchase-return'], 'sale-details': ['sale', 'counter', 'sale-return'],
+};
+
+const wideReports = new Set(['voucher-printing', 'cash-statement', 'cash-recovery', 'item-ledger', 'purchase-details', 'sale-details']);
+const periodFilters = ['from', 'to', 'asOf'];
+const reportDate = ['Report date', 'رپورٹ کی تاریخ'];
+const stockChoices = [{ id: 'good', name: 'Usable stock', urdu: 'قابل استعمال اسٹاک' }, { id: 'damaged', name: 'Damaged stock', urdu: 'خراب اسٹاک' }];
+
+function years(ui) {
+  const profile = Number.parseInt(ui.demo.profile().financialYear, 10);
+  const [year, month] = ui.today().split('-').map(Number);
+  const current = year - Number(month < 7);
+  return [...new Set([profile || current, ...Array.from({ length: 6 }, (_, i) => current - i)])].sort((a, b) => b - a)
+    .map(year => ({ id: String(year), name: `${year}–${year + 1}` }));
+}
+
+function field(ui, key) {
+  const title = label(ui, filterLabels[key]);
+  const name = key === 'asOf' ? 'to' : key;
+  const control = periodFilters.includes(key) ? `<input name="${name}" type="date" ${key === 'asOf' ? 'required' : ''}>`
+    : key === 'search' ? `<input name="${name}" type="search" dir="auto" autocomplete="off">` : `<select name="${name}"></select>`;
+  return `<label class="field report-filter"><span>${title}</span>${control}</label>`;
+}
+
+function setOptions(ui, control, choices, value) {
+  const markup = choices.map(row => {
+    const pieces = [row.code, row.name, row.urdu, row.date ? ui.date(row.date) : ''].filter(Boolean);
+    return `<option value="${ui.escape(row.id)}">${ui.escape(pieces.join(' · '))}</option>`;
+  }).join('');
+  if (control.innerHTML !== markup) control.innerHTML = markup;
+  if (choices.some(row => row.id === value)) control.value = value;
+}
+
+function reportHeader(ui, title, filters, landscape) {
+  const profile = ui.demo.profile();
+  const contact = [profile.address, profile.city, profile.phone].filter(Boolean).join(' · ');
+  const logo = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(profile.logo ?? '') ? profile.logo : '';
+  return `<article class="report-sheet${landscape ? ' report-landscape' : ''}">
+    <header class="report-sheet-header">
+      <div class="report-business">${logo ? `<img src="${ui.escape(logo)}" alt="">` : ''}
+        <div><strong>${label(ui, [profile.name, profile.urdu])}</strong>${contact ? `<address dir="auto">${ui.escape(contact)}</address>` : ''}</div>
+      </div>
+      <div class="report-title"><h2>${label(ui, title)}</h2>
+        <div class="report-sheet-date">${label(ui, reportDate)} <bdi dir="ltr">${ui.date(ui.today())}</bdi></div>
+      </div>
+    </header>
+    ${filters.length ? `<dl class="report-context">${filters.map(([name, value]) => `<div><dt>${label(ui, name)}</dt><dd>${label(ui, value)}</dd></div>`).join('')}</dl>` : ''}`;
+}
+
+function workspace(ui, host, entry, state) {
+  const [id, ...title] = entry;
+  if (!ui.demo.canReport(id)) {
+    host.innerHTML = `<div class="card report-notice" role="status">${label(ui, ['Your role does not have access to this report.', 'آپ کو اس رپورٹ تک رسائی کی اجازت نہیں ہے۔'])}</div>`;
+    ui.setActions({ refresh: ui.refresh });
+    return null;
+  }
+  const keys = filtersByReport[id];
+  const printPermission = ui.demo.can('reports', 'print');
+  host.innerHTML = `<div class="card report-toolbar">
+    <div class="report-filters">${keys.map(key => field(ui, key)).join('')}</div>
+    ${printPermission ? `<button type="button" class="btn btn-primary report-print" data-print-report>${ui.icon('printer', 16)}<span>${label(ui, ['Print / PDF', 'پرنٹ / پی ڈی ایف'])}</span><kbd>F7</kbd></button>` : ''}
+  </div>
+  <p class="inline-error report-error" role="alert" hidden></p>
+  <div class="card report-preview" data-report-preview></div>`;
+  const controls = Object.fromEntries([...host.querySelectorAll('[name]')].map(control => [control.name, control]));
+  const preview = host.querySelector('[data-report-preview]');
+  const alert = host.querySelector('.report-error');
+  const print = host.querySelector('[data-print-report]');
+  const staticChoices = {};
+  if (controls.kind) staticChoices.kind = kindsByReport[id].map(value => ({ id: value, name: kindLabels[value][0], urdu: kindLabels[value][1] }));
+  if (controls.year) staticChoices.year = years(ui);
+  if (controls.stock) staticChoices.stock = stockChoices;
+  const optional = key => Object.hasOwn(allOptions, key) && !(key === 'account' && id === 'account-ledger');
+  const selections = (key, rows) => optional(key) ? [{ id: '', name: allOptions[key][0], urdu: allOptions[key][1] }, ...rows] : rows;
+  const read = () => Object.fromEntries(Object.entries(controls).map(([name, control]) => [name, control.value]));
+  const defaults = state.get(id) ?? { to: keys.includes('asOf') ? ui.today() : '', year: String(Number.parseInt(ui.demo.profile().financialYear, 10)) };
+  for (const [key, control] of Object.entries(controls)) {
+    if (control.tagName !== 'SELECT') control.value = defaults[key] || '';
+    else if (staticChoices[key]) setOptions(ui, control, selections(key, staticChoices[key]), defaults[key]);
+  }
+
+  function update(params = read()) {
+    alert.hidden = true;
+    if (keys.includes('asOf') && !params.to) {
+      controls.to.value = ui.today();
+      params = { ...params, to: controls.to.value };
+    }
+    if (params.from && params.to && params.from > params.to) {
+      alert.hidden = false;
+      alert.innerHTML = label(ui, ['From date must be on or before To date.', 'ابتدائی تاریخ آخری تاریخ کے بعد نہیں ہو سکتی۔']);
+      preview.hidden = true;
+      if (print) print.disabled = true;
+      return;
+    }
+    try {
+      const data = ui.demo.reportData(id, params);
+      const choices = { ...staticChoices, ...data.options };
+      for (const [key, rows] of Object.entries(data.options || {})) {
+        if (controls[key]) setOptions(ui, controls[key], selections(key, rows), data.selected[key]);
+      }
+      const current = read();
+      state.set(id, current);
+      const values = keys.flatMap(key => {
+        const value = current[key === 'asOf' ? 'to' : key];
+        if (!value) return [];
+        if (periodFilters.includes(key)) return [[filterLabels[key], [ui.date(value)]]];
+        const option = choices[key]?.find(row => row.id === value);
+        return [[filterLabels[key], option ? [option.name, option.urdu] : [value]]];
+      });
+      if (controls.from && !current.from && !current.to) values.unshift([['Period', 'مدت'], ['All dates', 'تمام تاریخیں']]);
+      preview.innerHTML = reportHeader(ui, title, values, wideReports.has(id)) + reportTables[id](ui, data) + '</article>';
+      preview.hidden = false;
+      if (print) print.disabled = false;
+    } catch (error) {
+      alert.innerHTML = label(ui, ['The report could not be loaded.', 'رپورٹ نہیں کھولی جا سکی۔']);
+      alert.hidden = false;
+      preview.hidden = true;
+      if (print) print.disabled = true;
+      console.error(error);
+    }
+  }
+
+  const printSheet = () => {
+    if (preview.hidden || !preview.firstElementChild || !ui.demo.can('reports', 'print') || !ui.demo.canReport(id)) return;
+    const previous = document.title;
+    const printedTitle = `${ui.demo.profile().name} - ${title[0]}`;
+    document.title = printedTitle;
+    window.addEventListener('afterprint', () => {
+      if (document.title === printedTitle) document.title = previous;
+    }, { once: true });
+    printRecord(preview.firstElementChild.outerHTML);
+  };
+  host.querySelector('.report-filters').addEventListener('change', () => update());
+  controls.search?.addEventListener('input', () => update());
+  print?.addEventListener('click', printSheet);
+  ui.setActions({ refresh: () => update(), search: () => (controls.search || Object.values(controls)[0])?.focus(), ...(print ? { print: printSheet } : {}) });
+  update({ ...read(), ...defaults });
+  return { refresh: () => update() };
+}
+
+export function renderReports(route, ui) {
+  const category = route === 'reports.inventory' ? 'inventory' : 'financial';
+  const group = reportGroups[category];
+  const active = route === 'reports.cash-statement' ? 'cash-statement' : ui.params?.id || group.entries[0][0];
+  const page = document.createElement('section');
+  page.className = 'page secondary-page report-workspace';
+  page.innerHTML = `
+    <header class="page-header report-page-header"><h1>${label(ui, ['Reports', 'رپورٹس'])}</h1></header>
+    <div class="card report-navigation no-print">
+      <div class="sp-report-tabs" aria-label="Report categories">${Object.entries(reportGroups).map(([key, item]) => `
+        <button type="button" class="btn btn-${category === key ? 'primary' : 'secondary'}" data-report-group="${key}" ${category === key ? 'aria-current="page"' : ''}>${label(ui, [item.label, item.urdu])}</button>`).join('')}</div>
+      <div class="report-links" aria-label="${group.label}">${group.entries.map(([key, ...title]) => `
+        <button type="button" class="report-link" data-report="${key}">${ui.icon('file-text', 16)}<span>${label(ui, title)}</span></button>`).join('')}</div>
+    </div>
+    <div class="sp-stack" data-report-workspace></div>`;
+  const host = page.querySelector('[data-report-workspace]');
+  const state = new Map();
+  let selected;
+  let current;
+  function select(id) {
+    const entry = group.entries.find(([key]) => key === id) || group.entries[0];
+    if (selected === entry[0]) return;
+    selected = entry[0];
+    for (const button of page.querySelectorAll('[data-report]')) button.setAttribute('aria-pressed', String(button.dataset.report === selected));
+    current = workspace(ui, host, entry, state);
+  }
+
+  page.addEventListener('click', event => {
+    const tab = event.target.closest('[data-report-group]');
+    const report = event.target.closest('[data-report]');
+    const document = event.target.closest('[data-report-document]');
+    if (tab && tab.dataset.reportGroup !== category) ui.go(`reports.${tab.dataset.reportGroup}`);
+    if (report?.dataset.report === 'cash-statement' && route !== 'reports.cash-statement') ui.go('reports.cash-statement');
+    else if (report) select(report.dataset.report);
+    if (document) ui.go(`${document.dataset.reportSection}.${document.dataset.reportKind}`, { id: document.dataset.reportDocument, fresh: true });
+  });
+  page.addEventListener('fm:show', () => current?.refresh());
+  select(active);
+  return page;
+}

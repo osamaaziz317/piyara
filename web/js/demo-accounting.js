@@ -158,6 +158,7 @@ export function replay(state) {
   const balances = new Map();
   const openings = new Map();
   const stock = new Map();
+  const initialStock = new Map();
   const posted = [];
   const documentsById = new Map();
   const documentsByNumber = new Map();
@@ -208,6 +209,7 @@ export function replay(state) {
     const warehouseId = item.openingWarehouseId || defaultWarehouse;
     if (!warehouses.has(warehouseId)) throw new Error(`The opening warehouse for ${item.name} is missing.`);
     receiveStock(lotsFor(item.id, warehouseId), quantity, cost);
+    initialStock.set(item.id, { warehouseId, quantity });
     initial.push(['@inventory', cost], ['@opening', -cost]);
   }
   post(baseline, initial);
@@ -370,11 +372,12 @@ export function replay(state) {
   for (const bucket of stock.values()) {
     const { quantity, value } = sumLots(bucket.lots);
     bucket.quantity = quantity;
+    bucket.value = value;
     stockValue += value;
     const key = `${bucket.itemId}|${bucket.damaged}`;
     quantities.set(key, (quantities.get(key) || 0) + quantity);
   }
-  return { accounts, balances, openings, stock, quantities, stockValue, posted, documentsById, partyDocuments, ledgerEntries };
+  return { accounts, balances, openings, stock, initialStock, quantities, stockValue, posted, documentsById, partyDocuments, ledgerEntries };
 }
 
 export function stockSummary(book, itemId, warehouseId, damaged = false) {
@@ -393,17 +396,18 @@ export function accountBalance(book, accountId) {
 }
 
 export function cashVoucherRows(book, methods) {
-  const methodNames = new Map(methods.map(({ id, name }) => [id, name]));
+  const methodNames = new Map(methods.map(method => [method.id, method]));
   return book.posted.slice().reverse().flatMap((doc) => {
     if (doc.kind !== 'receipt' && doc.kind !== 'payment') return [];
     return voucherLines(doc).map((line) => {
       const party = book.accounts.get(line.partyId);
       const account = book.accounts.get(line.cashId);
+      const method = methodNames.get(line.methodId);
       return {
         id: doc.id, number: doc.number, date: doc.date, kind: doc.kind,
-        party: party.name, partyUr: party.urdu, partyCode: party.code,
-        accountId: account.id, account: account.name, accountCode: account.code,
-        method: methodNames.get(line.methodId), amount: line.total, reference: line.reference, narration: line.narration,
+        partyId: party.id, party: party.name, partyUr: party.urdu, partyCode: party.code,
+        accountId: account.id, account: account.name, accountUr: account.urdu, accountCode: account.code,
+        method: method?.name, methodUr: method?.urdu, amount: line.total, reference: line.reference, narration: line.narration,
       };
     });
   });
@@ -417,12 +421,13 @@ export function publicDocument(doc) {
   };
 }
 
-export function trialTotals(book) {
+export function trialTotals(book, asOf = '') {
   const groupTotals = new Map();
   let debit = 0;
   let credit = 0;
   const rows = [...book.accounts.values()].map((account) => {
-    const balance = book.balances.get(account.id) || 0;
+    const balance = asOf ? (book.ledgerEntries.get(account.id) ?? []).reduce((sum, row) =>
+      row.doc.date <= asOf ? sum + row.debit - row.credit : sum, 0) : book.balances.get(account.id) || 0;
     const dr = Math.max(0, balance);
     const cr = Math.max(0, -balance);
     const group = groupTotals.get(account.group) || { debit: 0, credit: 0 };
@@ -506,20 +511,63 @@ export function allOutstanding(book) {
     .sort((left, right) => left.dueDate.localeCompare(right.dueDate) || left.party.localeCompare(right.party));
 }
 
-export function ledgerTotals(book, accountId) {
+export function ledgerTotals(book, accountId, period) {
   const account = book.accounts.get(accountId);
   if (!account) throw new Error('Select an account to view its ledger.');
-  const openingBalance = book.openings.get(accountId) || 0;
+  const entries = book.ledgerEntries.get(accountId) || [];
+  const beforePeriod = row => !row.doc.date || (period.from && row.doc.date < period.from);
+  const openingBalance = period ? entries.reduce((sum, row) => beforePeriod(row) ? sum + row.debit - row.credit : sum, 0)
+    : book.openings.get(accountId) || 0;
   let running = openingBalance;
   let received = 0;
-  const rows = (book.ledgerEntries.get(accountId) || []).filter(({ doc }) => doc.kind !== 'opening').map(({ doc, debit, credit }) => {
+  const visible = period ? entries.filter(row => !beforePeriod(row) && (!period.to || row.doc.date <= period.to))
+    : entries.filter(({ doc }) => doc.kind !== 'opening');
+  const rows = visible.map(({ doc, debit, credit }) => {
     running += debit - credit;
     const payment = doc.kind === 'receipt' ? credit : (doc.kind === 'sale' || doc.kind === 'counter') && doc.partyId === accountId ? toMinor(doc.paid) : 0;
     received += payment;
     return { id: doc.id, number: doc.number, date: doc.date, kind: doc.kind, narration: doc.narration || doc.title, debit: toMajor(debit), credit: toMajor(credit), balance: toMajor(running), paymentReceived: toMajor(payment) };
   });
-  const invoices = partyInvoices(book, accountId);
+  const invoices = partyInvoices(book, accountId, period?.to || today());
   return { account, openingBalance: toMajor(openingBalance), balance: toMajor(running), received: toMajor(received), outstanding: toMajor(invoices.reduce((sum, invoice) => sum + toMinor(invoice.outstanding), 0)), rows, invoices };
+}
+
+export function inventoryReportRows(book, items, warehouseId, includeValue) {
+  const values = new Map();
+  if (includeValue) for (const bucket of book.stock.values()) {
+    if (warehouseId && bucket.warehouseId !== warehouseId) continue;
+    if (!values.has(bucket.itemId)) values.set(bucket.itemId, { value: 0, damagedValue: 0 });
+    values.get(bucket.itemId)[bucket.damaged ? 'damagedValue' : 'value'] += bucket.value;
+  }
+  return items.map(({ id, name, urdu, code, unit }) => {
+    const quantity = stockSummary(book, id, warehouseId);
+    const damaged = stockSummary(book, id, warehouseId, true);
+    const totals = values.get(id);
+    const valuation = includeValue ? { value: toMajor(totals?.value ?? 0), damagedValue: toMajor(totals?.damagedValue ?? 0) } : {};
+    return { id, name, urdu, code, unit, quantity, damaged, ...valuation };
+  });
+}
+
+export function itemMovementTotals(book, itemId, { warehouse, stock, from, to }) {
+  const damaged = stock === 'damaged';
+  const initial = book.initialStock.get(itemId);
+  let running = !damaged && initial && (!warehouse || warehouse === initial.warehouseId) ? initial.quantity : 0;
+  let opening = running;
+  const rows = [];
+  for (const doc of book.posted) {
+    if (to && doc.date > to) break;
+    for (const movement of doc.movements) {
+      if (movement.itemId !== itemId || movement.damaged !== damaged || (warehouse && movement.warehouseId !== warehouse)) continue;
+      running += movement.quantity;
+      if (from && doc.date < from) {
+        opening = running;
+        continue;
+      }
+      rows.push({ date: doc.date, number: doc.number, kind: doc.kind, warehouseId: movement.warehouseId,
+        quantity: toMajor(movement.quantity), balance: toMajor(running) });
+    }
+  }
+  return { opening: toMajor(opening), closing: toMajor(running), rows };
 }
 
 export function dashboardTotals(state, book, requestedRange) {

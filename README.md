@@ -42,6 +42,10 @@ Choose **BIFMA Traders** to explore a plastic wholesaler or **Karachi Tyre Whole
 3. Create a **Cash Receipt Voucher** for a portion of the invoice. Enter its invoice number in the line’s **Reference number** to allocate the receipt to it. Add more receipts with **Add line**, review the voucher total, and use F6 to save. Check the remaining balance in **Late Payments**.
 4. Open **Reports → Cash statement** to see receipts and payments by date and party. Filter by date, cash or bank account, or search for a party or voucher. Open **Accounting → Trial balance** to compare debit and credit totals and **Setup → Security & activity** to review the changes.
 
+## Print reports
+
+Open **Reports → Financial reports** or **Inventory reports** and select a report. Apply its filters, check the bilingual preview, then choose **Print / PDF** or press F7. Select a printer or **Save as PDF** in the print dialog. In **Voucher printing**, use the **Voucher** filter to print a single voucher. Set staff print access in **Setup → Users & permissions → Reports**.
+
 Use Tab and Shift+Tab to move between controls. Use Enter to advance or choose, Esc to close a dialog or working section, F2 or Ctrl+F to search, F3 to add, F4 to edit, F5 to refresh, F6 or Ctrl+S to save, F7 to print, and F8 to delete or cancel where your role permits. Ctrl+K opens workspace search. Ctrl+Page Up and Ctrl+Page Down switch open working sections. The **Window** menu can also switch sections and close them together.
 
 ## Prototype architecture
@@ -51,4 +55,4 @@ Use Tab and Shift+Tab to move between controls. Use Enter to advance or choose, 
 - `web/js/demo-accounting.js` simulates balanced journal postings, inventory valuation and invoice allocation independently of screen rendering. The default fiscal year runs July through June. Credit receipts apply to a referenced invoice first, then to the oldest eligible open invoices. Weighted average is the default stock valuation setting.
 - Demo service records and accounts are partitioned by business in the browser profile. Keep the same profile and port to reopen the same demonstration data. Backup and restore in Setup operate on one business. The browser profile contains sample records and demo credentials. Use fictional business data and dummy credentials here.
 
-This delivery covers Phase 1. The desktop window, local sample repository and service boundaries support evaluation before production database, synchronized multi-device access, authentication, licensing and Windows installer work. Backup scheduling is represented as a saved preference. The remaining detailed report screens await the supplied layouts.
+This delivery covers Phase 1. The desktop window, local sample repository and service boundaries support evaluation before production database, synchronized multi-device access, authentication, licensing and Windows installer work. Backup scheduling is represented as a saved preference.

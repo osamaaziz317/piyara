@@ -6,6 +6,7 @@ import {
   ledgerTotals, numberValue, profitTotals, publicDocument, replay, stockSummary, trialTotals, voucherLines,
 } from './demo-accounting.js';
 import { createCredential, matchesCredential, validateNewPassword } from './credentials.js';
+import { buildReportData } from './demo-reports.js';
 
 export { calculateDocumentTotals, DOCUMENT_TYPES, today };
 export { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from './credentials.js';
@@ -289,6 +290,29 @@ function dateValue(value) {
 }
 
 const financialAccess = (user) => allowed(user, 'accounting', 'view') || SECTIONS.some((section) => allowed(user, section, 'financial'));
+
+function reportAccess(user, id) {
+  if (!allowed(user, 'reports', 'view')) return false;
+  switch (id) {
+    case 'cash-statement':
+    case 'cash-recovery':
+    case 'stock-summary':
+    case 'item-ledger':
+    case 'purchase-details':
+    case 'sale-details':
+      return true;
+    case 'voucher-printing':
+      return allowed(user, 'financial', 'view') || financialAccess(user);
+    case 'account-ledger':
+    case 'trial-balance':
+    case 'sub-trial-balance':
+    case 'profit-loss':
+    case 'stock-value':
+      return financialAccess(user);
+    default:
+      return false;
+  }
+}
 
 function forUser(doc, user) {
   if (financialAccess(user)) return doc;
@@ -753,6 +777,22 @@ export const demo = {
   cashStatement() {
     const current = access('reports');
     return clone(cashVoucherRows(bookFor(current.entry), current.entry.data.masters.methods));
+  },
+
+  canReport(id) {
+    const current = context(false);
+    return Boolean(current && reportAccess(current.user, id));
+  },
+
+  reportData(id, filters = {}) {
+    const current = access('reports');
+    if (!reportAccess(current.user, id)) throw new Error('Your role does not have access to this report.');
+    const { entry } = current;
+    const from = filters.from ? dateValue(filters.from) : '';
+    const to = filters.to ? dateValue(filters.to) : '';
+    if (from && to && from > to) throw new Error('From date must be on or before To date.');
+    const year = id === 'profit-loss' ? fiscalStart(filters.year || entry.data.profile.financialYear) : undefined;
+    return clone(buildReportData(bookFor(entry), entry.data, id, { ...filters, from, to, year }));
   },
 
   trialBalance() {
