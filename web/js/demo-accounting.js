@@ -80,12 +80,20 @@ export function calculateDocumentTotals(data, precision = 2) {
   return { lines, subtotal: round(subtotal), lineDiscount: round(lineDiscount), tax: round(tax), discount, total: numberValue(total, 'Grand total') };
 }
 
+export const salesmanAccountId = id => `@salesman:${id}`;
+
+export function salesmanAccount({ id, code, name, urdu, active }) {
+  return { id: salesmanAccountId(id), salesmanId: id, code, name, urdu, active,
+    group: 'Salesman Payments', accountType: 'Expense' };
+}
+
 function accountCatalog(state) {
   const groups = new Map(state.masters.groups.map((record) => [record.id, record.name]));
   const parties = state.masters.parties.map((account) => ({ ...account, group: groups.get(account.groupId) || account.accountType || 'General Accounts' }));
   const cash = state.masters.cash.map((account) => ({ ...account, group: 'Cash Accounts', accountType: 'Cash' }));
   const banks = state.masters.banks.map((account) => ({ ...account, group: 'Bank Accounts', accountType: 'Bank' }));
-  return new Map([...systemAccounts, ...parties, ...cash, ...banks].map((account) => [account.id, account]));
+  const salesmen = state.masters.salesmen.map(salesmanAccount);
+  return new Map([...systemAccounts, ...parties, ...cash, ...banks, ...salesmen].map((account) => [account.id, account]));
 }
 
 function stockKey(itemId, warehouseId, damaged) {
@@ -315,7 +323,10 @@ export function replay(state) {
         } else {
           if (amount <= 0) throw new Error('Enter an amount greater than zero.');
           if (doc.kind === 'receipt' || doc.kind === 'payment') {
-            if (!partyAccounts.has(line.partyId)) throw new Error('Select a party account.');
+            const salesman = accounts.get(line.partyId)?.salesmanId;
+            if (!partyAccounts.has(line.partyId) && !(doc.kind === 'payment' && salesman)) {
+              throw new Error(doc.kind === 'payment' ? 'Select a party or salesman account.' : 'Select a party account.');
+            }
             requireCash(accounts.get(line.cashId));
             const incoming = doc.kind === 'receipt' ? amount : -amount;
             entries.push([line.cashId, incoming], [line.partyId, -incoming]);
@@ -395,22 +406,29 @@ export function accountBalance(book, accountId) {
   return toMajor(book.balances.get(accountId) || 0);
 }
 
-export function cashVoucherRows(book, methods) {
+export function cashVoucherRows(book, methods, partyId) {
   const methodNames = new Map(methods.map(method => [method.id, method]));
-  return book.posted.slice().reverse().flatMap((doc) => {
+  const documents = partyId ? book.partyDocuments.get(partyId) ?? [] : book.posted;
+  return documents.slice().reverse().flatMap((doc) => {
     if (doc.kind !== 'receipt' && doc.kind !== 'payment') return [];
-    return voucherLines(doc).map((line) => {
+    return voucherLines(doc).filter(line => !partyId || line.partyId === partyId).map((line) => {
       const party = book.accounts.get(line.partyId);
       const account = book.accounts.get(line.cashId);
       const method = methodNames.get(line.methodId);
       return {
         id: doc.id, number: doc.number, date: doc.date, kind: doc.kind,
-        partyId: party.id, party: party.name, partyUr: party.urdu, partyCode: party.code,
+        partyId: party.id, party: party.name, partyUr: party.urdu, partyCode: party.code, salesmanId: party.salesmanId,
         accountId: account.id, account: account.name, accountUr: account.urdu, accountCode: account.code,
         method: method?.name, methodUr: method?.urdu, amount: line.total, reference: line.reference, narration: line.narration,
       };
     });
   });
+}
+
+export function salesmanPaymentHistory(book, methods, id) {
+  const rows = cashVoucherRows(book, methods, salesmanAccountId(id));
+  const totalPaid = toMajor(rows.reduce((sum, row) => sum + toMinor(row.amount), 0));
+  return { totalPaid, lastPaymentDate: rows[0]?.date || '', rows };
 }
 
 export function publicDocument(doc) {

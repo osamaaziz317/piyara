@@ -120,6 +120,7 @@ function lookupControl(ui, label, name, value, rows, { required = false, placeho
 }
 
 function accountDescription(ui, row) {
+  if (row.salesmanId) return "Salesman · سیلز مین";
   if (!ui.demo.can("accounting", "financial") || row.balance == null) return row.accountType || "";
   const value = ui.money(Math.abs(row.balance));
   return row.balance ? `${value} ${row.balance < 0 ? "Cr" : "Dr"}` : value;
@@ -129,7 +130,8 @@ function rowsFor(ui, collection, current) {
   if (!collection) return [];
   const lists = collection === "ledger" ? ["parties", "cash", "banks"]
     : collection === "settlement" ? ["cash", "banks"] : [collection];
-  return lists.flatMap(key => ui.demo.list(key)).filter(row => row.active || String(row.id) === String(current));
+  const rows = collection === "payees" ? ui.demo.paymentPayees() : lists.flatMap(key => ui.demo.list(key));
+  return rows.filter(row => row.active || String(row.id) === String(current));
 }
 
 function openingFields(ui, type, record, step) {
@@ -159,10 +161,13 @@ function journalFields(ui, kind, record, step) {
   const reference = entryField(ui, "Reference number", "reference", record.reference, {
     hint: kind === "receipt" ? "Use the invoice number to apply this receipt to a specific invoice." : ""
   });
+  const payment = kind === "payment";
   switch (kind) {
     case "receipt":
     case "payment":
-      return `${lookup(kind === "receipt" ? "Received from" : "Paid to", "partyId", "parties", { placeholder: "Search party accounts" })}${amount}
+      return `${lookup(payment ? "Paid to" : "Received from", "partyId", payment ? "payees" : "parties", {
+        placeholder: payment ? "Search party or salesman accounts" : "Search party accounts"
+      })}${amount}
         ${lookup("Cash or bank account", "cashId", "settlement")}${lookup("Payment method", "methodId", "methods")}${reference}${noteField(ui, record.narration)}`;
     case "journal":
       return `${lookup("Debit account", "debitId", "ledger")}${lookup("Credit account", "creditId", "ledger")}${amount}${reference}${noteField(ui, record.narration)}`;
@@ -194,7 +199,8 @@ function statusMarkup(record) {
 
 function voucherLineMarkup(ui, record) {
   if (!record.voucherLines) return "";
-  const accounts = new Map(["parties", "cash", "banks"].flatMap(key => ui.demo.list(key)).map(row => [row.id, row]));
+  const payees = record.kind === "payment" ? ui.demo.paymentPayees() : ui.demo.list("parties");
+  const accounts = new Map([...payees, ...ui.demo.list("cash"), ...ui.demo.list("banks")].map(row => [row.id, row]));
   const detailLists = {};
   const name = (id, collection) => {
     if (!id) return "";
@@ -395,7 +401,7 @@ function renderDocument(section, kind, ui) {
     });
   }
 
-  function renderEditor(existing = null) {
+  function renderEditor(existing = null, payeeId) {
     editing = existing;
     editor = {};
     ui.setDirty?.(false);
@@ -497,7 +503,7 @@ function renderDocument(section, kind, ui) {
     const selectLines = () => [...lines.children];
     const lineStart = trade ? "[data-line-item]" : "[data-enter]";
     const sources = {
-      partyId: trade?.party || "parties", cashId: "settlement", methodId: "methods",
+      partyId: trade?.party || (kind === "payment" ? "payees" : "parties"), cashId: "settlement", methodId: "methods",
       debitId: "ledger", creditId: "ledger", fromId: "settlement", toId: "settlement",
       warehouseId: "warehouses", itemId: "items"
     };
@@ -525,7 +531,7 @@ function renderDocument(section, kind, ui) {
       setupPicker(ui, {
         title: control.dataset.title,
         origin: control, current: input.value, items: options,
-        hint: row => row.barcode || row.phone,
+        hint: row => row.salesmanId ? "Salesman سیلز مین" : row.barcode || row.phone,
         describe: row => source === "items" ? `${row.stock ?? 0} in stock` : accountDescription(ui, row),
         select: row => {
           setSelection(wrapper, row);
@@ -737,7 +743,11 @@ function renderDocument(section, kind, ui) {
       if (existing) {
         for (const line of voucherLines(record)) addLine({ ...line, accountId: line.accountId || (kind === "opening" ? line.partyId || line.cashId : "") });
       }
-      addLine();
+      const line = addLine();
+      if (kind === "payment" && payeeId) {
+        const payee = rowsFor(ui, "payees").find(row => row.id === payeeId);
+        if (payee) setSelection(line.querySelector('[data-lookup="partyId"]'), payee);
+      }
     }
     const handlers = {
       add: () => newEntry(),
@@ -863,7 +873,7 @@ function renderDocument(section, kind, ui) {
     if (event.target.closest('[data-action="cash-statement"]')) ui.go("reports.cash-statement");
   });
   ui.setActions(actions);
-  renderEditor();
+  renderEditor(null, ui.params?.payeeId);
 
   const id = ui.params?.id || ui.params?.documentId;
   if (id || ui.params?.number) {

@@ -67,7 +67,8 @@ function cashTable(ui, { rows }, recovery) {
   const paymentsTotal = sum(rows.filter(row => row.kind === 'payment'), 'amount');
   const cash = ['Cash or bank account', 'نقد یا بینک کھاتہ'];
   const columns = [date, voucher, [recovery ? 'Received from' : 'Received from / Paid to', recovery ? 'وصولی کس سے' : 'وصولی کس سے / ادائیگی کس کو'], cash, description, received];
-  const visible = rows.map(row => [ui.date(row.date), documentNumber(ui, row, 'financial'), label(ui, [row.party, row.partyUr]),
+  const visible = rows.map(row => [ui.date(row.date), documentNumber(ui, row, 'financial'), label(ui, [row.party, row.partyUr]) +
+    (row.salesmanId ? `<small class="report-cell-note report-method">${label(ui, ['Salesman', 'سیلز مین'])}</small>` : ''),
     label(ui, [row.account, row.accountUr]) + (row.method ? `<small class="report-cell-note report-method">${label(ui, [row.method, row.methodUr])}</small>` : ''), detail(ui, row),
     row.kind === 'receipt' ? money(ui, row.amount) : '', ...(recovery ? [] : [row.kind === 'payment' ? money(ui, row.amount) : ''])]);
   if (recovery) {

@@ -3,7 +3,8 @@ import {
 } from './demo-seed.js';
 import {
   accountBalance, allOutstanding, calculateDocumentTotals, cashVoucherRows, dashboardTotals, enforceNonnegativeBalances,
-  ledgerTotals, numberValue, profitTotals, publicDocument, replay, stockSummary, trialTotals, voucherLines,
+  ledgerTotals, numberValue, profitTotals, publicDocument, replay, salesmanAccount, salesmanAccountId, salesmanPaymentHistory,
+  stockSummary, trialTotals, voucherLines,
 } from './demo-accounting.js';
 import { createCredential, matchesCredential, validateNewPassword } from './credentials.js';
 import { buildReportData } from './demo-reports.js';
@@ -231,11 +232,16 @@ function masterUsed(data, kind, record) {
   if (kind === 'cities') return [...masters.parties, ...masters.warehouses].some((row) => lower(row.cityCode) === lower(record.code));
   if (kind === 'groups') return masters.parties.some((row) => row.groupId === record.id);
   if (kind === 'warehouses' && masters.items.some((row) => row.openingWarehouseId === record.id && Number(row.openingStock))) return true;
+  if (kind === 'salesmen') {
+    const accountId = salesmanAccountId(record.id);
+    return data.documents.some(doc => doc.salesmanId === record.id || voucherLines(doc)
+      .some(line => line.salesmanId === record.id || line.partyId === accountId));
+  }
   if (Number(record.openingStock) || Number(record.openingBalance)) return true;
   const references = {
     items: ['itemId'], warehouses: ['warehouseId'], parties: ['partyId', 'accountId', 'debitId', 'creditId'],
     cash: ['cashId', 'accountId', 'debitId', 'creditId', 'toId', 'fromId'],
-    banks: ['cashId', 'accountId', 'debitId', 'creditId', 'toId', 'fromId'], methods: ['methodId'], salesmen: ['salesmanId'],
+    banks: ['cashId', 'accountId', 'debitId', 'creditId', 'toId', 'fromId'], methods: ['methodId'],
   };
   return data.documents.some((doc) => voucherLines(doc).some((line) => (references[kind] || []).some((key) => line[key] === record.id))
     || (kind === 'items' && doc.lines?.some((line) => line.itemId === record.id)));
@@ -290,6 +296,9 @@ function dateValue(value) {
 }
 
 const financialAccess = (user) => allowed(user, 'accounting', 'view') || SECTIONS.some((section) => allowed(user, section, 'financial'));
+
+const salesmanPaymentsAccess = user => allowed(user, 'coding', 'view') &&
+  (allowed(user, 'financial', 'view') || allowed(user, 'reports', 'view') || financialAccess(user));
 
 function reportAccess(user, id) {
   if (!allowed(user, 'reports', 'view')) return false;
@@ -378,8 +387,10 @@ function validateReferences(data, doc, previous) {
 function validateLineReferences(data, doc, line, priorLines) {
   const cashBanks = [...data.masters.cash, ...data.masters.banks];
   const allAccounts = [...data.masters.parties, ...cashBanks];
+  const isPayment = doc.kind === 'payment';
+  const parties = isPayment ? [...data.masters.parties, ...data.masters.salesmen.map(salesmanAccount)] : data.masters.parties;
   const requiredReferences = [
-    ['partyId', data.masters.parties, 'party'], ['cashId', cashBanks, 'cash or bank account'], ['accountId', allAccounts, 'account'],
+    ['partyId', parties, isPayment ? 'party or salesman account' : 'party'], ['cashId', cashBanks, 'cash or bank account'], ['accountId', allAccounts, 'account'],
     ['warehouseId', data.masters.warehouses, 'warehouse'], ['methodId', data.masters.methods, 'payment method'],
     ['itemId', data.masters.items, 'item'], ['debitId', allAccounts, 'debit account'], ['creditId', allAccounts, 'credit account'],
     ['fromId', cashBanks, 'source account'], ['toId', cashBanks, 'destination account'], ['salesmanId', data.masters.salesmen, 'salesman'],
@@ -628,6 +639,13 @@ export const demo = {
     const codingAccess = allowed(current.user, 'coding', 'view');
     const pickerAccess = pickerSections[list]?.some((section) => allowed(current.user, section, 'view'));
     if (!codingAccess && !pickerAccess) throw new Error('Your role does not have access to these records.');
+    if (list === 'salesmen' && salesmanPaymentsAccess(current.user)) {
+      const book = bookFor(current.entry);
+      return clone(data.masters.salesmen.map(row => {
+        const { totalPaid, lastPaymentDate } = salesmanPaymentHistory(book, data.masters.methods, row.id);
+        return { ...row, totalPaid, lastPaymentDate };
+      }));
+    }
     const book = list === 'items' || accountsWithBalances.has(list) ? bookFor(current.entry) : null;
     const balances = financialAccess(current.user);
     const rows = data.masters[list].filter((row) => kind === 'customers' ? row.accountType === 'Customer' : kind === 'suppliers' ? row.accountType === 'Supplier' : true);
@@ -648,6 +666,23 @@ export const demo = {
       }
       return codingAccess ? row : summary;
     }));
+  },
+
+  paymentPayees() {
+    const { entry } = access('financial');
+    return [...demo.list('parties'), ...entry.data.masters.salesmen.map(salesmanAccount)];
+  },
+
+  canViewSalesmanPayments() {
+    const current = context(false);
+    return Boolean(current && salesmanPaymentsAccess(current.user));
+  },
+
+  salesmanPayments(id) {
+    const { entry, user } = access('coding');
+    if (!salesmanPaymentsAccess(user)) throw new Error('Your role does not have access to salesman payments.');
+    if (!entry.data.masters.salesmen.some(row => row.id === id)) throw new Error('Select an existing salesman.');
+    return clone(salesmanPaymentHistory(bookFor(entry), entry.data.masters.methods, id));
   },
 
   nextCode(kind) {

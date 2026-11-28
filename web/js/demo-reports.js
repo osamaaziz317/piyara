@@ -1,4 +1,4 @@
-import { cashVoucherRows, inventoryReportRows, itemMovementTotals, ledgerTotals, profitTotals, trialTotals, voucherLines } from './demo-accounting.js';
+import { cashVoucherRows, inventoryReportRows, itemMovementTotals, ledgerTotals, profitTotals, salesmanAccount, trialTotals, voucherLines } from './demo-accounting.js';
 
 const option = ({ id, name, urdu, code }) => ({ id, name, urdu, code });
 const choices = rows => [...rows].map(option).sort((a, b) => (a.code || a.name).localeCompare(b.code || b.name, undefined, { numeric: true }));
@@ -8,12 +8,13 @@ const groupTranslations = {
   'Cash Accounts': 'نقد کھاتے', 'Bank Accounts': 'بینک کھاتے', 'Cost of Goods Sold': 'فروخت شدہ مال کی لاگت',
   Equity: 'سرمایہ', Inventory: 'اسٹاک', Receivables: 'قابل وصول رقم', Sales: 'فروخت', Tax: 'ٹیکس',
   'Other Income': 'دیگر آمدنی', 'Sales Returns': 'فروخت کی واپسی', 'Operating Expenses': 'کاروباری اخراجات',
-  'General Accounts': 'عمومی کھاتے',
+  'General Accounts': 'عمومی کھاتے', 'Salesman Payments': 'سیلز مین کی ادائیگیاں',
 };
 
 function cashReport(book, state, id, filters) {
   const accounts = choices([...state.masters.cash, ...state.masters.banks]);
-  const parties = choices(state.masters.parties);
+  const payees = id === 'cash-statement' ? state.masters.salesmen.map(salesmanAccount) : [];
+  const parties = choices([...state.masters.parties, ...payees]);
   const account = selected(accounts, filters.account);
   const party = selected(parties, filters.party);
   const query = String(filters.search ?? '').trim().normalize('NFC').toLowerCase().split(/\s+/).filter(Boolean);

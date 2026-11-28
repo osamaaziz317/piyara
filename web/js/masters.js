@@ -1,3 +1,4 @@
+import { salesmanAccountId } from "./demo-accounting.js";
 import {
   bilingual, button, enterAdvance, errors, field, findMatch, icon, listTable,
   makePage, optionList, printRecord, textInput, urdu
@@ -25,7 +26,7 @@ export const masterDefinitions = {
   cash: { title: "Cash accounts", singular: "cash account", urdu: "نقد اکاؤنٹس", icon: "wallet", description: "Manage the cash accounts available for vouchers." },
   banks: { title: "Banks", singular: "bank", urdu: "بینک", icon: "building", description: "Manage bank accounts for receipts, payments and transfers." },
   methods: { title: "Payment methods", singular: "payment method", urdu: "ادائیگی کے طریقے", icon: "credit-card", description: "Maintain the payment methods available on vouchers." },
-  salesmen: { title: "Salesmen", singular: "salesman", urdu: "سیلز مین", icon: "users", description: "Maintain records for your sales staff." },
+  salesmen: { title: "Salesmen", singular: "salesman", urdu: "سیلز مین", icon: "users", description: "Manage sales staff and view their cash payment voucher history." },
   suppliers: { title: "Suppliers", singular: "supplier", urdu: "سپلائرز", icon: "truck", description: "Maintain supplier accounts, contact details and terms.", type: "party", accountType: "Supplier" },
   customers: { title: "Customers", singular: "customer", urdu: "گاہک", icon: "users", description: "Maintain customer accounts, credit limits and terms.", type: "party", accountType: "Customer" }
 };
@@ -115,6 +116,10 @@ function controlsFor(ui, kind, record = {}) {
       value: ui.demo.profile().country || "Pakistan", extra: 'maxlength="60"', required: true
     }), status];
   }
+  if (kind === "salesmen") {
+    return [name, nameUrdu, input("Phone number", "phone", { extra: 'type="tel" maxlength="40" autocomplete="off"' }),
+      status, notes("Remarks", "remarks")];
+  }
   return [name, nameUrdu, status];
 }
 
@@ -143,12 +148,45 @@ function masterColumns(kind, ui) {
     );
   } else if (def.type === "city") {
     columns.push({ label: "Country", cell: item => ui.escape(item.country || "—") });
+  } else if (kind === "salesmen") {
+    columns.push({ label: "Phone", cell: item => ui.escape(item.phone || "—") });
+    if (ui.demo.canViewSalesmanPayments()) {
+      columns.push(
+        { label: "Total paid", cell: item => `<strong class="entry-number">${ui.escape(ui.money(item.totalPaid))}</strong>` },
+        { label: "Last payment", cell: item => ui.escape(ui.date(item.lastPaymentDate)) }
+      );
+    }
   }
   columns.push(
     { label: "Status", cell: status },
     { label: "", cell: () => `<button type="button" class="btn btn-ghost btn-icon entry-open-record" data-view-record aria-label="View record">${icon(ui, "chevron-right")}</button>` }
   );
   return columns;
+}
+
+function salesmanPaymentMarkup(ui, record, linkVouchers = false) {
+  if (!ui.demo.canViewSalesmanPayments()) return "";
+  const { rows, totalPaid } = ui.demo.salesmanPayments(record.id);
+  const columns = [["Date", "تاریخ"], ["Voucher no.", "واؤچر نمبر"], ["Paid from", "ادائیگی کا کھاتہ"],
+    ["Method", "طریقہ"], ["Reference / Narration", "حوالہ / تفصیل"], ["Amount paid", "ادا شدہ رقم"]];
+  const rowsMarkup = rows.map(row => `<tr>
+    <td>${ui.escape(ui.date(row.date))}</td>
+    <td>${linkVouchers ? `<button type="button" class="sp-text-link entry-ref" data-action="payment-voucher" data-document-id="${ui.escape(row.id)}">${ui.escape(row.number)}</button>`
+      : `<span class="entry-ref">${ui.escape(row.number)}</span>`}</td>
+    <td>${bilingual({ name: row.account, urdu: row.accountUr }, ui)}</td>
+    <td>${bilingual(row.method && { name: row.method, urdu: row.methodUr }, ui)}</td>
+    <td dir="auto">${ui.escape(row.reference || row.narration || "—")}${row.reference && row.narration ? `<br>${ui.escape(row.narration)}` : ""}</td>
+    <td class="entry-number">${ui.escape(ui.money(row.amount))}</td>
+  </tr>`).join("");
+  return `<section class="entry-salesman-payments">
+    <header><h3>Payment history ${urdu("ادائیگیوں کی تفصیل", ui)}</h3>
+      <div class="entry-salesman-total"><span>Total paid ${urdu("کل ادائیگی", ui)}</span><strong class="entry-number">${ui.escape(ui.money(totalPaid))}</strong></div></header>
+    <div class="table-wrap"><table class="data-table entry-table">
+      <thead><tr>${columns.map(([name, nameUrdu]) => `<th scope="col">${name}${urdu(nameUrdu, ui)}</th>`).join("")}</tr></thead>
+      <tbody>${rowsMarkup || `<tr><td class="entry-empty-cell" colspan="6">No posted payment vouchers for this salesman.
+        ${urdu("اس سیلز مین کی کوئی ادائیگی درج نہیں ہوئی۔", ui)}</td></tr>`}</tbody>
+    </table></div>
+  </section>`;
 }
 
 function connectCityField(form, ui) {
@@ -215,7 +253,8 @@ export function renderMaster(kind, ui) {
     const attributes = visibleAttributes(record);
     printRecord(`<header><h1>${ui.escape(ui.demo.profile().name || "FM Solutions")}</h1><p>${ui.escape(def.title)}</p></header>
       <h2>${ui.escape(record.code)} · ${bilingual(record, ui)}</h2><dl>
-      ${attributes.map(attribute => `<div><dt>${attribute.label}</dt><dd>${valueMarkup(attribute, record)}</dd></div>`).join("")}</dl>`);
+      ${attributes.map(attribute => `<div><dt>${attribute.label}</dt><dd>${valueMarkup(attribute, record)}</dd></div>`).join("")}</dl>
+      ${kind === "salesmen" ? salesmanPaymentMarkup(ui, record) : ""}`);
   }
 
   function valueMarkup(attribute, record) {
@@ -259,14 +298,17 @@ export function renderMaster(kind, ui) {
     content.className = view ? "entry-detail" : "entry-editor";
     const attributes = view ? visibleAttributes(record) : controlsFor(ui, kind, record ?? {});
     if (view) {
+      const salesman = kind === "salesmen";
       content.innerHTML = `<div class="entry-detail-top"><span class="entry-ref">${ui.escape(record.code)}</span>${urdu(record.urdu, ui)}</div>
         <dl class="entry-details-grid">
           ${attributes.filter(attribute => !["name", "urdu"].includes(attribute.name)).map(attribute => `
             <div${attribute.wide ? ' class="entry-field-wide"' : ""}><dt>${attribute.label}</dt><dd dir="auto">${valueMarkup(attribute, record)}</dd></div>`).join("")}
         </dl>
+        ${salesman ? salesmanPaymentMarkup(ui, record, ui.demo.can("financial")) : ""}
         <div class="entry-modal-actions">
           ${allowed("delete") ? button(ui, "remove", "Delete", "trash", "ghost", "F8") : ""}
           <div>
+            ${salesman && record.active && ui.demo.can("financial", "add") ? button(ui, "new-payment", "Record payment", "wallet", "primary") : ""}
             ${allowed("print") ? button(ui, "print", "Print", "printer", "secondary", "F7") : ""}
             ${allowed("edit") ? button(ui, "edit", "Edit record", "edit", "primary", "F4") : ""}
           </div>
@@ -329,11 +371,14 @@ export function renderMaster(kind, ui) {
       edit: () => { modal.close(); open(record, "edit"); },
       remove: () => remove(record),
       print: () => print(record),
+      "new-payment": () => { modal.close(); ui.go("financial.payment", { payeeId: salesmanAccountId(record.id), fresh: true }); },
+      "payment-voucher": control => { modal.close(); ui.go("financial.payment", { id: control.dataset.documentId, fresh: true }); },
       save
     };
     content.addEventListener("click", event => {
       if (!view && event.target.matches('input[type="number"]')) event.target.select();
-      actions[event.target.closest("[data-action]")?.dataset.action]?.();
+      const control = event.target.closest("[data-action]");
+      actions[control?.dataset.action]?.(control);
     });
     if (!view) {
       content.addEventListener("submit", event => { event.preventDefault(); save(); });
