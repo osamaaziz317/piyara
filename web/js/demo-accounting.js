@@ -31,6 +31,18 @@ export function numberValue(value, title, { min = 0, max = MAX_AMOUNT, integer =
   return number;
 }
 
+export function voucherLines(doc) {
+  return doc.voucherLines ?? [doc];
+}
+
+export function voucherLineTotal(kind, line, precision) {
+  if (kind === 'opening' && norm(line.openingKind) === 'inventory') {
+    const quantity = toMinor(numberValue(line.quantity, 'Opening quantity'));
+    return toMajor(Math.round(quantity * numberValue(line.rate, 'Opening rate')));
+  }
+  return fixed(numberValue(line.amount, 'Amount'), precision);
+}
+
 export function calculateDocumentTotals(data, precision = 2) {
   const factor = 10 ** precision;
   const round = (amount) => Math.round((amount + Number.EPSILON) * factor) / factor;
@@ -139,6 +151,7 @@ function referencedCost(previous, itemId, quantity) {
 
 export function replay(state) {
   const accounts = accountCatalog(state);
+  const partyAccounts = new Set(state.masters.parties.map(({ id }) => id));
   const items = new Map(state.masters.items.map((item) => [item.id, item]));
   const warehouses = new Map(state.masters.warehouses.map((warehouse) => [warehouse.id, warehouse]));
   const defaultWarehouse = state.masters.warehouses[0]?.id;
@@ -211,7 +224,6 @@ export function replay(state) {
     const partyAccount = doc.partyId || '@walk-in';
     const cash = accounts.get(doc.cashId);
     const precision = doc.precision ?? state.settings.decimalPrecision;
-    const amount = toMinor(fixed(numberValue(doc.amount, 'Amount'), precision));
     const paid = toMinor(fixed(numberValue(data.paid, 'Paid amount'), precision));
     const stockDocument = definition.section === 'inventory';
     const damaged = ['breakage-receive', 'breakage-dispatch'].includes(doc.kind);
@@ -219,23 +231,16 @@ export function replay(state) {
     const requireCash = (account) => {
       if (!['Cash', 'Bank'].includes(account?.accountType)) throw new Error('Select a cash or bank account.');
     };
-    const requireParty = () => {
-      if (!party) throw new Error('Select a party account.');
-    };
-    const requireAmount = () => {
-      if (amount <= 0) throw new Error('Enter an amount greater than zero.');
-    };
-
-    function adjustStock(line, signedQuantity, lineValue = 0) {
+    function adjustStock(line, signedQuantity, lineValue = 0, location = warehouse) {
       const item = items.get(line.itemId);
       if (!item) throw new Error('Select an item for each line.');
-      if (!warehouse) throw new Error('Select a warehouse.');
+      if (!location) throw new Error('Select a warehouse.');
       if (!signedQuantity) throw new Error(`Enter a quantity greater than zero for ${item.name}.`);
-      const lots = lotsFor(item.id, warehouse.id, damaged);
+      const lots = lotsFor(item.id, location.id, damaged);
       const value = signedQuantity > 0
         ? receiveStock(lots, signedQuantity, lineValue)
         : -issueStock(lots, -signedQuantity, line.costBasis ?? item.purchasePrice, doc.valuation, doc.allowNegative, item.name);
-      doc.movements.push({ itemId: item.id, warehouseId: warehouse.id, damaged, quantity: signedQuantity, value });
+      doc.movements.push({ itemId: item.id, warehouseId: location.id, damaged, quantity: signedQuantity, value });
       return value;
     }
 
@@ -295,43 +300,57 @@ export function replay(state) {
         const spread = doc.kind === 'breakage-receive' && doc.breakageTreatment !== 'expense' ? '@breakage-recovery' : '@breakage-expense';
         entries.push(['@damaged', stockValue], [spread, -stockValue]);
       }
-    } else if (['receipt', 'payment'].includes(doc.kind)) {
-      requireAmount();
-      requireParty();
-      requireCash(cash);
-      const incoming = doc.kind === 'receipt' ? amount : -amount;
-      entries.push([doc.cashId, incoming], [doc.partyId, -incoming]);
-      doc.total = toMajor(amount);
-    } else if (doc.kind === 'journal' || doc.kind === 'transfer') {
-      requireAmount();
-      const debit = doc.kind === 'transfer' ? doc.toId : doc.debitId;
-      const credit = doc.kind === 'transfer' ? doc.fromId : doc.creditId;
-      if (!debit || !credit || debit === credit) throw new Error('Select two different accounts.');
-      if (doc.kind === 'transfer') {
-        requireCash(accounts.get(debit));
-        requireCash(accounts.get(credit));
-      }
-      entries.push([debit, amount], [credit, -amount]);
-      doc.total = toMajor(amount);
-    } else if (doc.kind === 'opening') {
-      if (norm(doc.openingKind) === 'inventory') {
-        const quantity = toMinor(numberValue(doc.quantity, 'Opening quantity', { min: 0.0001 }));
-        const rate = numberValue(doc.rate, 'Opening rate');
-        const cost = adjustStock({ itemId: doc.itemId }, quantity, Math.round(quantity * rate));
-        entries.push(['@inventory', cost], ['@opening', -cost]);
-        doc.total = toMajor(cost);
-      } else {
-        requireAmount();
-        const accountId = doc.accountId || doc.partyId || doc.cashId;
-        const posting = norm(doc.openingType) === 'credit' ? -amount : amount;
-        entries.push([accountId, posting], ['@opening', -posting]);
-        doc.total = toMajor(amount);
-      }
+    } else {
+      let total = 0;
+      const lines = voucherLines(doc).map((line) => {
+        const openingStock = doc.kind === 'opening' && norm(line.openingKind) === 'inventory';
+        const amount = toMinor(voucherLineTotal(doc.kind, line, precision));
+        let value = amount;
+        if (openingStock) {
+          const quantity = toMinor(numberValue(line.quantity, 'Opening quantity', { min: 0.0001 }));
+          value = adjustStock(line, quantity, amount, warehouses.get(line.warehouseId || defaultWarehouse));
+          entries.push(['@inventory', value], ['@opening', -value]);
+        } else {
+          if (amount <= 0) throw new Error('Enter an amount greater than zero.');
+          if (doc.kind === 'receipt' || doc.kind === 'payment') {
+            if (!partyAccounts.has(line.partyId)) throw new Error('Select a party account.');
+            requireCash(accounts.get(line.cashId));
+            const incoming = doc.kind === 'receipt' ? amount : -amount;
+            entries.push([line.cashId, incoming], [line.partyId, -incoming]);
+          } else if (doc.kind === 'journal' || doc.kind === 'transfer') {
+            const transfer = doc.kind === 'transfer';
+            const debit = transfer ? line.toId : line.debitId;
+            const credit = transfer ? line.fromId : line.creditId;
+            if (!debit || !credit || debit === credit) throw new Error('Select two different accounts.');
+            if (transfer) {
+              requireCash(accounts.get(debit));
+              requireCash(accounts.get(credit));
+            }
+            entries.push([debit, amount], [credit, -amount]);
+          } else {
+            const accountId = line.accountId || line.partyId || line.cashId;
+            const posting = norm(line.openingType) === 'credit' ? -amount : amount;
+            entries.push([accountId, posting], ['@opening', -posting]);
+          }
+        }
+        if (!Number.isSafeInteger(value)) throw new Error('A voucher line amount is too large.');
+        total += value;
+        if (doc.voucherLines) numberValue(toMajor(total), 'Voucher total');
+        const account = accounts.get(line.partyId || line.accountId || line.debitId || line.toId || line.cashId) || items.get(line.itemId);
+        return { ...line, total: toMajor(value), party: account?.name, partyUr: account?.urdu };
+      });
+      if (!lines.length) throw new Error('Add at least one voucher line.');
+      if (doc.voucherLines) doc.voucherLines = lines;
+      doc.total = toMajor(total);
     }
 
     const displayAccount = party || accounts.get(doc.accountId || doc.debitId || doc.toId) || (doc.kind === 'counter' ? null : cash);
     doc.party = displayAccount?.name || (doc.kind === 'counter' ? 'Walk-in Customer' : (doc.kind === 'opening' ? items.get(doc.itemId)?.name : '')) || '—';
     doc.partyUr = displayAccount?.urdu || (doc.kind === 'counter' ? 'کاؤنٹر خریدار' : '') || '';
+    if (doc.voucherLines) {
+      doc.party = [...new Set(doc.voucherLines.map(line => line.party).filter(Boolean))].join(', ') || '—';
+      doc.partyUr = doc.voucherLines.length === 1 ? doc.voucherLines[0].partyUr || '' : '';
+    }
     if (doc.kind === 'sale' || doc.kind === 'counter') {
       doc.terms = numberValue(data.terms ?? party?.paymentTerms ?? state.settings.paymentTerms, 'Payment terms', { max: 3650, integer: true });
       doc.dueDate = addDays(doc.date, doc.terms);
@@ -340,9 +359,10 @@ export function replay(state) {
     posted.push(doc);
     documentsById.set(doc.id, doc);
     documentsByNumber.set(norm(doc.number), doc);
-    if (doc.partyId) {
-      if (!partyDocuments.has(doc.partyId)) partyDocuments.set(doc.partyId, []);
-      partyDocuments.get(doc.partyId).push(doc);
+    const partyIds = new Set(voucherLines(doc).map(line => line.partyId).filter(Boolean));
+    for (const partyId of partyIds) {
+      if (!partyDocuments.has(partyId)) partyDocuments.set(partyId, []);
+      partyDocuments.get(partyId).push(doc);
     }
   }
   const quantities = new Map();
@@ -370,6 +390,23 @@ export function enforceNonnegativeBalances(book) {
 
 export function accountBalance(book, accountId) {
   return toMajor(book.balances.get(accountId) || 0);
+}
+
+export function cashVoucherRows(book, methods) {
+  const methodNames = new Map(methods.map(({ id, name }) => [id, name]));
+  return book.posted.slice().reverse().flatMap((doc) => {
+    if (doc.kind !== 'receipt' && doc.kind !== 'payment') return [];
+    return voucherLines(doc).map((line) => {
+      const party = book.accounts.get(line.partyId);
+      const account = book.accounts.get(line.cashId);
+      return {
+        id: doc.id, number: doc.number, date: doc.date, kind: doc.kind,
+        party: party.name, partyUr: party.urdu, partyCode: party.code,
+        accountId: account.id, account: account.name, accountCode: account.code,
+        method: methodNames.get(line.methodId), amount: line.total, reference: line.reference, narration: line.narration,
+      };
+    });
+  });
 }
 
 export function publicDocument(doc) {
@@ -448,7 +485,9 @@ export function partyInvoices(book, accountId, asOf = today()) {
       cashCredit = allocate([invoice], cashCredit, '', 'paid');
       returnCredit = allocate([invoice], returnCredit, '', 'returned');
     } else if (doc.kind === 'receipt') {
-      cashCredit += allocate(invoices, toMinor(doc.total), doc.reference, 'paid', doc.referenceInvoiceId);
+      for (const line of voucherLines(doc)) {
+        if (line.partyId === accountId) cashCredit += allocate(invoices, toMinor(line.total), line.reference, 'paid', line.referenceInvoiceId);
+      }
     } else if (doc.kind === 'sale-return') {
       returnCredit += allocate(invoices, toMinor(doc.balance), doc.reference, 'returned', doc.referenceInvoiceId);
     }
@@ -475,7 +514,7 @@ export function ledgerTotals(book, accountId) {
   let received = 0;
   const rows = (book.ledgerEntries.get(accountId) || []).filter(({ doc }) => doc.kind !== 'opening').map(({ doc, debit, credit }) => {
     running += debit - credit;
-    const payment = doc.kind === 'receipt' && doc.partyId === accountId ? credit : (doc.kind === 'sale' || doc.kind === 'counter') && doc.partyId === accountId ? toMinor(doc.paid) : 0;
+    const payment = doc.kind === 'receipt' ? credit : (doc.kind === 'sale' || doc.kind === 'counter') && doc.partyId === accountId ? toMinor(doc.paid) : 0;
     received += payment;
     return { id: doc.id, number: doc.number, date: doc.date, kind: doc.kind, narration: doc.narration || doc.title, debit: toMajor(debit), credit: toMajor(credit), balance: toMajor(running), paymentReceived: toMajor(payment) };
   });

@@ -204,8 +204,10 @@
 .entry-grand-total strong { color: #244fb6; font-size: 17px; }
 .entry-totals-input { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; }
 .entry-totals .entry-totals-input input { width: min(112px, 49%); min-height: 31px; text-align: end; }
-.entry-journal-totals { display: flex; justify-content: flex-end; gap: 20px; padding: 0 10px; color: var(--muted); }
-.entry-journal-totals strong { display: inline-block; margin-left: 8px; color: var(--ink); }
+.entry-voucher-lines { display: grid; gap: 8px; }
+.entry-voucher-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.entry-voucher-summary { align-self: center; width: min(100%, 220px); padding: 0 8px; }
+.entry-voucher-summary .entry-grand-total:only-child { border: 0; padding: 0; }
 .entry-posting-error { scroll-margin: 100px; }
 .entry-form-actions,
 .entry-modal-actions {

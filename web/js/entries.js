@@ -1,4 +1,5 @@
 import { calculateDocumentTotals } from "./demo.js";
+import { voucherLines, voucherLineTotal } from "./demo-accounting.js";
 import { masterDefinitions, masterGroups, renderMaster } from "./masters.js";
 import {
   bilingual, button, enterAdvance, errors, field, findMatch, icon, listTable, makePage,
@@ -136,23 +137,23 @@ function openingFields(ui, type, record, step) {
     return [
       lookupControl(ui, "Item", "itemId", record.itemId, rowsFor(ui, "items", record.itemId), { required: true }),
       lookupControl(ui, "Warehouse", "warehouseId", record.warehouseId, rowsFor(ui, "warehouses", record.warehouseId), { required: true }),
-      entryField(ui, "Opening quantity", "quantity", record.quantity ?? "", { type: "number", step: 1, min: 1, required: true, inputmode: "numeric" }),
-      entryField(ui, "Opening rate", "rate", record.rate ?? "", { type: "number", step: 1, required: true, inputmode: "numeric" })
+      entryField(ui, "Opening quantity", "quantity", record.quantity ?? "", { type: "number", step: 0.0001, min: 0.0001, required: true }),
+      entryField(ui, "Opening rate", "rate", record.rate ?? "", { type: "number", step: 0.0001, required: true })
     ].join("");
   }
   return [
     lookupControl(ui, `${type} account`, "accountId", record.accountId, rowsFor(ui, openingLists[type], record.accountId), { required: true }),
     field("Balance side", `<select name="openingType" data-enter required>${optionList(
       ["Debit", "Credit"].map(value => ({ id: value, name: value })),
-      record.openingType || (type === "Supplier" ? "Credit" : "Debit"), ui
+      record.openingType ? (String(record.openingType).toLowerCase() === "credit" ? "Credit" : "Debit") : (type === "Supplier" ? "Credit" : "Debit"), ui
     )}</select>`, { required: true }),
     entryField(ui, "Opening amount", "amount", record.amount ?? "", { type: "number", step, min: step, required: true })
   ].join("");
 }
 
 function journalFields(ui, kind, record, step) {
-  const lookup = (label, name, collection, required = true) => lookupControl(
-    ui, label, name, record[name], rowsFor(ui, collection, record[name]), { required }
+  const lookup = (label, name, collection, { required = true, placeholder } = {}) => lookupControl(
+    ui, label, name, record[name], rowsFor(ui, collection, record[name]), { required, placeholder }
   );
   const amount = entryField(ui, "Amount", "amount", record.amount ?? "", { type: "number", step, min: step, required: true });
   const reference = entryField(ui, "Reference number", "reference", record.reference, {
@@ -161,15 +162,15 @@ function journalFields(ui, kind, record, step) {
   switch (kind) {
     case "receipt":
     case "payment":
-      return `${lookup("Account name", "partyId", "parties")}${amount}${lookup("Payment method", "methodId", "methods")}
-        ${lookup("Cash or bank account", "cashId", "settlement")}${reference}${noteField(ui, record.narration)}`;
+      return `${lookup(kind === "receipt" ? "Received from" : "Paid to", "partyId", "parties", { placeholder: "Search party accounts" })}${amount}
+        ${lookup("Cash or bank account", "cashId", "settlement")}${lookup("Payment method", "methodId", "methods")}${reference}${noteField(ui, record.narration)}`;
     case "journal":
       return `${lookup("Debit account", "debitId", "ledger")}${lookup("Credit account", "creditId", "ledger")}${amount}${reference}${noteField(ui, record.narration)}`;
     case "transfer":
       return `${lookup("From account", "fromId", "settlement")}${lookup("To account", "toId", "settlement")}${amount}
-        ${lookup("Payment method", "methodId", "methods", false)}${reference}${noteField(ui, record.narration)}`;
+        ${lookup("Payment method", "methodId", "methods", { required: false })}${reference}${noteField(ui, record.narration)}`;
     case "opening": {
-      const type = record.openingKind || "Party";
+      const type = openingTypes.find(value => value.toLowerCase() === String(record.openingKind).toLowerCase()) || "Party";
       return `${field("Opening balance for", `<select name="openingKind" data-enter required>${optionList(
         openingTypes.map(value => ({ id: value, name: value })), type, ui
       )}</select>`, { required: true })}<div class="entry-subfields" data-opening-fields>${openingFields(ui, type, record, step)}</div>
@@ -191,11 +192,44 @@ function statusMarkup(record) {
   return `<span class="chip entry-status ${cancelled ? "entry-status-gray" : "entry-status-green"}">${cancelled ? "Cancelled" : "Posted"}</span>`;
 }
 
+function voucherLineMarkup(ui, record) {
+  if (!record.voucherLines) return "";
+  const accounts = new Map(["parties", "cash", "banks"].flatMap(key => ui.demo.list(key)).map(row => [row.id, row]));
+  const detailLists = {};
+  const name = (id, collection) => {
+    if (!id) return "";
+    detailLists[collection] ??= new Map(ui.demo.list(collection).map(row => [row.id, row]));
+    return ui.escape(detailLists[collection].get(id)?.name || "");
+  };
+  const account = id => accounts.has(id) ? bilingual(accounts.get(id), ui) : "—";
+  const isCash = record.kind === "receipt" || record.kind === "payment";
+  const headings = isCash ? [record.kind === "receipt" ? "Received from" : "Paid to", "Cash or bank account", "Payment method"]
+    : record.kind === "journal" ? ["Debit account", "Credit account"]
+      : record.kind === "transfer" ? ["From account", "To account", "Payment method"] : ["Account or item", "Opening details"];
+  const cells = line => {
+    if (isCash) return [account(line.partyId), account(line.cashId), name(line.methodId, "methods")];
+    if (record.kind === "journal") return [account(line.debitId), account(line.creditId)];
+    if (record.kind === "transfer") return [account(line.fromId), account(line.toId), name(line.methodId, "methods")];
+    if (String(line.openingKind).toLowerCase() === "inventory") {
+      return [name(line.itemId, "items"), `${name(line.warehouseId, "warehouses")} · ${ui.escape(line.quantity)} × ${ui.escape(ui.money(line.rate, record.precision))}`];
+    }
+    const side = String(line.openingType).toLowerCase() === "credit" ? "Credit" : "Debit";
+    return [account(line.accountId || line.partyId || line.cashId), ui.escape(`${line.openingKind} · ${side}`)];
+  };
+  return `<div class="table-wrap"><table class="data-table entry-table entry-document-lines">
+    <thead><tr>${headings.map(heading => `<th scope="col">${heading}</th>`).join("")}
+      <th scope="col">Reference / narration</th><th scope="col">Amount</th></tr></thead>
+    <tbody>${record.voucherLines.map(line => `<tr>${cells(line).map(cell => `<td>${cell || "—"}</td>`).join("")}
+      <td dir="auto">${[line.reference, line.narration].filter(Boolean).map(ui.escape).join("<br>") || "—"}</td>
+      <td class="entry-number">${ui.escape(ui.money(line.total, record.precision))}</td></tr>`).join("")}</tbody>
+  </table></div>`;
+}
+
 function documentMarkup(ui, record, def) {
-  const party = documentParty(ui, record);
+  const party = record.voucherLines ? null : documentParty(ui, record);
   const profile = ui.demo.profile();
   const kindName = ui.escape(def.title);
-  const amount = value => ui.escape(ui.money(value));
+  const amount = value => ui.escape(ui.money(value, record.voucherLines ? record.precision : undefined));
   const items = record.lines?.length ? new Map(ui.demo.list("items").map(item => [String(item.id), item])) : new Map();
   const lineRows = record.lines?.map(line => {
     const item = items.get(String(line.itemId));
@@ -225,6 +259,7 @@ function documentMarkup(ui, record, def) {
       ${record.quantity ? `<div><dt>Quantity</dt><dd>${ui.escape(record.quantity)}</dd></div><div><dt>Rate</dt><dd>${amount(record.rate)}</dd></div>` : ""}
       ${record.openingType ? `<div><dt>Balance side</dt><dd>${ui.escape(record.openingType)}</dd></div>` : ""}
     </dl>
+    ${voucherLineMarkup(ui, record)}
     ${lineRows.length ? `<div class="table-wrap"><table class="data-table entry-table entry-document-lines">
       <thead><tr><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Rate</th><th scope="col">Discount</th><th scope="col">Tax</th><th scope="col">Amount</th></tr></thead>
       <tbody>${lineRows.join("")}</tbody></table></div>` : ""}
@@ -243,7 +278,8 @@ function renderDocument(section, kind, ui) {
   const allowed = action => ui.demo.can(section, action);
   const page = makePage(ui, {
     title: def.title, nameUrdu: def.urdu, description: def.description, section: trade ? "Inventory" : "Financial transactions",
-    actions: button(ui, "browse", "Saved records", "history", "secondary", "F2")
+    actions: button(ui, "browse", "Saved records", "history", "secondary", "F2") +
+      (["receipt", "payment"].includes(kind) && ui.demo.can("reports") ? button(ui, "cash-statement", "Cash statement", "file-text", "secondary") : "")
   });
   const entry = document.createElement("div");
   entry.className = "entry-document";
@@ -323,7 +359,8 @@ function renderDocument(section, kind, ui) {
       columns: ["Number", "Date", "Account", "Amount", "Status", ""],
       rows: docList, value: record => record.id,
       initialQuery: ui.params?.query || "",
-      match: (query, record) => findMatch(query, [record.number, record.reference, record.date, record.party, record.partyUr, record.narration]),
+      match: (query, record) => findMatch(query, [record.number, record.date, ...voucherLines(record)
+        .flatMap(line => [line.reference, line.party, line.partyUr, line.narration])]),
       row: record => `
         <td><span class="entry-ref">${ui.escape(record.number)}</span></td>
         <td>${ui.escape(ui.date(record.date))}</td>
@@ -360,19 +397,20 @@ function renderDocument(section, kind, ui) {
 
   function renderEditor(existing = null) {
     editing = existing;
+    editor = {};
     ui.setDirty?.(false);
     if (!allowed(existing ? "edit" : "add")) {
       entry.innerHTML = `<div class="card empty entry-readonly"><p>Browse saved transactions for this section.</p>${button(ui, "browse", "Browse records", "history")}</div>`;
-      editor = {};
       return;
     }
 
-    const record = existing || { openingKind: "Party" };
+    const record = existing || {};
     const settings = ui.demo.settings();
     const precision = Math.max(0, Math.min(4, Number(existing?.precision ?? settings.decimalPrecision ?? 2)));
     const step = Math.pow(10, -precision);
     const form = document.createElement("form");
     form.className = "entry-posting";
+    form.noValidate = !trade;
     const number = record.number || ui.demo.nextNumber(kind);
     const date = record.date || ui.today();
     let submitting = false;
@@ -397,7 +435,12 @@ function renderDocument(section, kind, ui) {
           <thead><tr><th scope="col">Item</th><th scope="col">Quantity</th><th scope="col">Rate</th>
             ${trade.damaged ? "" : '<th scope="col">Discount</th><th scope="col">Tax %</th>'}<th scope="col">Amount</th><th scope="col"><span class="entry-visually-hidden">Remove line</span></th></tr></thead>
           <tbody data-lines></tbody></table></div>
-      </section>` : "";
+      </section>` : `
+      <section class="card entry-form-card entry-line-card">
+        <header class="entry-form-card-header"><div><h2>Voucher lines</h2><p class="muted">Press Enter through a line to start the next one.</p></div>
+          ${button(ui, "line-add", "Add line", "plus", "secondary")}</header>
+        <div class="entry-voucher-lines" data-lines></div>
+      </section>`;
     const totals = trade ? `
       <section class="card entry-form-card entry-totals-card">
         <div class="entry-form-grid form-grid entry-settlement">
@@ -424,14 +467,17 @@ function renderDocument(section, kind, ui) {
         <div class="entry-form-grid form-grid entry-document-fields">
           ${entryField(ui, trade ? "Invoice number" : "Voucher number", "number", number, { readOnly: true })}
           ${entryField(ui, "Date", "date", formatEntryDate(date), { type: "date", required: true })}
-          ${trade ? tradeHeader : journalFields(ui, kind, record, step)}
+          ${tradeHeader}
         </div>
       </section>
       ${lineTable}${totals}
-      ${kind === "journal" ? '<div class="entry-journal-totals"><span>Debit <strong data-total="debit"></strong></span><span>Credit <strong data-total="credit"></strong></span></div>' : ""}
       <p class="inline-error entry-posting-error" role="alert" hidden></p>
       <div class="entry-form-actions">
         ${existing ? button(ui, "add", "Cancel edit", "arrow-left", "ghost") : allowed("add") ? button(ui, "add", "New entry", "plus", "ghost", "F3") : ""}
+        ${!trade ? `<section class="entry-voucher-summary entry-totals">
+          ${kind === "journal" ? '<div><span>Debit</span><strong data-total="debit"></strong></div><div><span>Credit</span><strong data-total="credit"></strong></div>' : ""}
+          <div class="entry-grand-total"><span>Voucher total</span><strong data-total="total"></strong></div>
+        </section>` : ""}
         <div>
           ${allowed("print") ? button(ui, "save-print", "Save and print", "printer") : ""}
           ${button(ui, "save", existing ? "Save changes" : (trade ? "Save invoice" : "Save voucher"), "check", "primary", "F6")}
@@ -448,8 +494,8 @@ function renderDocument(section, kind, ui) {
     normalizeDateInput(get("date"));
     const lines = form.querySelector("[data-lines]");
     const errorLine = form.querySelector(".entry-posting-error");
-    const selectLines = () => [...(lines?.children || [])];
-    const openerName = () => get("openingKind")?.value;
+    const selectLines = () => [...lines.children];
+    const lineStart = trade ? "[data-line-item]" : "[data-enter]";
     const sources = {
       partyId: trade?.party || "parties", cashId: "settlement", methodId: "methods",
       debitId: "ledger", creditId: "ledger", fromId: "settlement", toId: "settlement",
@@ -467,7 +513,8 @@ function renderDocument(section, kind, ui) {
       const name = control.dataset.picker;
       const wrapper = control.closest("[data-lookup]");
       const input = wrapper.querySelector("input");
-      const source = name === "accountId" ? openingLists[openerName()] : sources[name];
+      const rowFields = control.closest("[data-voucher-line]");
+      const source = name === "accountId" ? openingLists[rowFields.querySelector('[name="openingKind"]').value] : sources[name];
       const options = rowsFor(ui, source, input.value);
       if (kind === "counter" && name === "partyId") {
         options.unshift({ id: "", code: "—", name: "Walk-in customer", urdu: "کاؤنٹر خریدار" });
@@ -483,7 +530,10 @@ function renderDocument(section, kind, ui) {
         select: row => {
           setSelection(wrapper, row);
           if (name === "partyId" && kind === "sale" && row.paymentTerms != null) get("terms").value = row.paymentTerms;
-          if (kind === "opening" && name === "itemId") get("rate").value = row.purchasePrice || 0;
+          if (kind === "opening" && name === "itemId") {
+            rowFields.querySelector('[name="rate"]').value = row.purchasePrice || 0;
+            updateTotals();
+          }
           trackDraft();
         },
         next: () => {
@@ -505,15 +555,27 @@ function renderDocument(section, kind, ui) {
       }).filter(row => row.itemId);
     }
 
+    const rowValues = row => Object.fromEntries([...row.querySelectorAll("[name]")].map(input => [input.name, input.value]));
+    const emptyVoucherRow = row => !row.hasAttribute("data-saved-line") &&
+      ![...row.querySelectorAll('input[type="number"]')].some(input => input.validity.badInput) &&
+      JSON.stringify(rowValues(row)) === row.dataset.initialValues;
+    const voucherRows = () => selectLines().filter(row => !emptyVoucherRow(row));
+
     function setTotal(name, value) {
       const target = form.querySelector(`[data-total="${name}"]`);
-      if (target) target.textContent = ui.money(value || 0);
+      if (target) target.textContent = ui.money(value || 0, trade ? undefined : precision);
     }
 
     function updateTotals() {
       if (!trade) {
-        setTotal("debit", Number(get("amount")?.value || 0));
-        setTotal("credit", Number(get("amount")?.value || 0));
+        const total = voucherRows().reduce((sum, row) => {
+          try {
+            return sum + Math.round(voucherLineTotal(kind, rowValues(row), precision) * 10000);
+          } catch {
+            return sum;
+          }
+        }, 0) / 10000;
+        for (const name of ["total", "debit", "credit"]) setTotal(name, total);
         return;
       }
       let sums;
@@ -540,6 +602,18 @@ function renderDocument(section, kind, ui) {
     }
 
     function addLine(line = {}, focus = false) {
+      if (!trade) {
+        const row = document.createElement("div");
+        row.className = "entry-voucher-line";
+        row.setAttribute("data-voucher-line", "");
+        row.toggleAttribute("data-saved-line", Boolean(line.total != null));
+        row.innerHTML = `<div class="entry-form-grid form-grid">${journalFields(ui, kind, line, step)}</div>
+          <button type="button" class="btn btn-ghost btn-icon" data-action="line-remove" aria-label="Remove voucher line">${icon(ui, "x", 16)}</button>`;
+        row.dataset.initialValues = JSON.stringify(rowValues(row));
+        lines.append(row);
+        if (focus) row.querySelector(lineStart).focus();
+        return row;
+      }
       const item = rowsFor(ui, "items", line.itemId).find(row => String(row.id) === String(line.itemId));
       const selected = Boolean(line.itemId);
       const row = document.createElement("tr");
@@ -562,7 +636,7 @@ function renderDocument(section, kind, ui) {
     function nextLine(row) {
       let next = row.nextElementSibling;
       if (!next) next = addLine();
-      next.querySelector("[data-line-item]").focus();
+      next.querySelector(lineStart).focus();
     }
 
     function pickItem(control) {
@@ -606,34 +680,42 @@ function renderDocument(section, kind, ui) {
       errors(errorLine, "");
       const dateValue = parseEntryDate(get("date").value);
       normalizeDateInput(get("date"));
-      if (!form.reportValidity()) return;
-      const missing = [...form.querySelectorAll("[data-required]")].find(wrapper => !wrapper.querySelector("input").value);
-      if (missing) {
+      const data = { date: dateValue };
+      if (existing) data.id = existing.id;
+      function validLookups(container) {
+        const missing = [...container.querySelectorAll("[data-required]")].find(wrapper => !wrapper.querySelector("input").value);
+        if (!missing) return true;
         const control = missing.querySelector("button");
         control.setAttribute("aria-invalid", "true");
         control.focus();
         errors(errorLine, `Choose ${control.dataset.title.toLowerCase()} before saving.`);
-        return;
-      }
-      const data = Object.fromEntries(new FormData(form));
-      data.date = dateValue;
-      if (existing) data.id = existing.id;
-      delete data.number;
-      for (const key of ["amount", "paid", "discount", "quantity", "rate", "terms"]) {
-        if (key in data) data[key] = Number(data[key]);
+        return false;
       }
       if (trade) {
+        if (!form.reportValidity() || !validLookups(form)) return;
+        for (const [key, value] of new FormData(form)) {
+          if (key === "date" || key === "number") continue;
+          data[key] = ["paid", "discount", "terms"].includes(key) ? Number(value) : value;
+        }
         data.lines = lineRows();
         if (!data.lines.length) {
           errors(errorLine, "Add an item before saving this transaction.");
           selectLines()[0].querySelector("[data-line-item]").focus();
           return;
         }
-      }
-      if (kind === "opening") {
-        const resetFields = data.openingKind === "Inventory" ? ["accountId", "amount", "openingType"]
-          : ["itemId", "warehouseId", "quantity", "rate"];
-        for (const name of resetFields) data[name] = "";
+      } else {
+        if (!get("date").reportValidity()) return;
+        const rows = voucherRows();
+        if (!rows.length) {
+          errors(errorLine, "Enter at least one voucher line before saving.");
+          selectLines()[0].querySelector(lineStart).focus();
+          return;
+        }
+        for (const row of rows) {
+          const fields = [...row.querySelectorAll('input:not([type="hidden"]), select, textarea')];
+          if (!validLookups(row) || !fields.every(control => control.reportValidity())) return;
+        }
+        data.voucherLines = rows.map(rowValues);
       }
       submitting = true;
       try {
@@ -651,20 +733,25 @@ function renderDocument(section, kind, ui) {
       for (const line of initialRows(record)) addLine(line);
       addLine();
       if (existing && get("paid")) get("paid").dataset.manual = "true";
+    } else {
+      if (existing) {
+        for (const line of voucherLines(record)) addLine({ ...line, accountId: line.accountId || (kind === "opening" ? line.partyId || line.cashId : "") });
+      }
+      addLine();
     }
     const handlers = {
       add: () => newEntry(),
       "line-add": () => {
-        const available = selectLines().find(row => !row.dataset.itemId);
-        if (available) available.querySelector("[data-line-item]").focus();
+        const available = selectLines().find(row => trade ? !row.dataset.itemId : emptyVoucherRow(row));
+        if (available) available.querySelector(lineStart).focus();
         else addLine({}, true);
       },
       "line-remove": target => {
-        const line = target.closest("tr");
+        const line = target.closest("tr, [data-voucher-line]");
         const next = line.nextElementSibling || line.previousElementSibling;
         line.remove();
         if (!next) addLine({}, true);
-        else next.querySelector("[data-line-item]").focus();
+        else next.querySelector(lineStart).focus();
         updateTotals();
         trackDraft();
       },
@@ -679,10 +766,10 @@ function renderDocument(section, kind, ui) {
       else handlers[control.dataset.action]?.(control);
     });
     form.addEventListener("focusin", event => {
-      if (event.target.matches('[data-line-input="rate"]') || (trade && event.target.name === "date")) event.target.select();
+      if (event.target.matches('[data-line-input="rate"], [name="date"]')) event.target.select();
     });
     form.addEventListener("click", event => {
-      if (event.target.matches('[data-line-input="rate"]') || (trade && event.target.name === "date")) event.target.select();
+      if (event.target.matches('[data-line-input="rate"], [name="date"]')) event.target.select();
     });
     form.addEventListener("input", event => {
       if (event.target.name === "paid") event.target.dataset.manual = "true";
@@ -697,7 +784,8 @@ function renderDocument(section, kind, ui) {
     }, true);
     form.addEventListener("change", event => {
       if (event.target.name === "openingKind") {
-        form.querySelector("[data-opening-fields]").innerHTML = openingFields(ui, event.target.value, {}, step);
+        event.target.closest("[data-voucher-line]").querySelector("[data-opening-fields]").innerHTML = openingFields(ui, event.target.value, {}, step);
+        updateTotals();
       }
       trackDraft();
     });
@@ -707,6 +795,12 @@ function renderDocument(section, kind, ui) {
       if (trade && input.matches('[data-line-input="rate"], [data-line-input="tax"]')) {
         event.preventDefault();
         if (input.reportValidity()) nextLine(input.closest("tr"));
+        return;
+      }
+      if (!trade && input.name === "narration") {
+        event.preventDefault();
+        const row = input.closest("[data-voucher-line]");
+        if (!emptyVoucherRow(row)) nextLine(row);
         return;
       }
       enterAdvance(event, form, save);
@@ -719,9 +813,9 @@ function renderDocument(section, kind, ui) {
 
     editor = {
       form, save, data: () => JSON.stringify([
-        [...new FormData(form)].filter(([key]) => !["date", "number", "paid"].includes(key)),
-        get("date")?.value && get("date")?.value !== formatEntryDate(date) ? get("date")?.value : "",
-        get("paid")?.dataset.manual ? get("paid").value : "", lineRows()
+        get("date").value,
+        trade ? [...new FormData(form)].filter(([key]) => !["date", "number", "paid"].includes(key)) : voucherRows().map(rowValues),
+        get("paid")?.dataset.manual ? get("paid").value : "", trade ? lineRows() : []
       ]),
       search: () => {
         const control = document.activeElement;
@@ -766,6 +860,7 @@ function renderDocument(section, kind, ui) {
   }
   page.addEventListener("click", event => {
     if (event.target.closest('[data-action="browse"]')) browse();
+    if (event.target.closest('[data-action="cash-statement"]')) ui.go("reports.cash-statement");
   });
   ui.setActions(actions);
   renderEditor();

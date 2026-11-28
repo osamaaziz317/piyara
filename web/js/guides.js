@@ -57,7 +57,7 @@ export const guides = [
   {
     question: 'Receive a payment',
     urduTitle: 'وصولی درج کریں',
-    answer: 'Open Financial transactions → Cash receipt voucher. Select the party and receiving cash or bank account. Enter the amount, payment reference and narration, then save the voucher.',
+    answer: 'Open Financial Transactions → Cash receipt voucher. Add one line for each receipt, with the party, amount, receiving account and payment method. Enter an invoice number in Reference number to allocate that receipt to the invoice. Check the voucher total and press F6 to save.',
     urdu: 'مالی لین دین میں وصولی کا واؤچر کھولیں۔ پارٹی اور رقم وصول کرنے والا نقد یا بینک کھاتہ منتخب کریں۔ رقم، حوالہ اور تفصیل لکھ کر واؤچر محفوظ کریں۔',
   },
   {
@@ -71,7 +71,7 @@ export const guides = [
 export const faq = [
   {
     question: 'Where can I check daily entries, Jama and Baki?',
-    answer: 'Recent transactions on the dashboard show the latest Roznamcha entries. Cash receipt vouchers record Jama. The party ledger and Late payments workspace show the remaining Baki.',
+    answer: 'Open Reports → Cash statement to see the Roznamcha. The report shows who paid you (Jama), who you paid, and the totals for the selected dates. The party ledger and Late payments workspace show the remaining Baki.',
     urdu: 'ڈیش بورڈ پر روزنامچے کے تازہ اندراجات دیکھیں۔ جمع رقم کے لیے وصولی کا واؤچر استعمال کریں۔ باقی رقم پارٹی لیجر اور تاخیر والی ادائیگیوں میں نظر آتی ہے۔',
   },
   {

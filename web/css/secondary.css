@@ -42,6 +42,10 @@
 .sp-account-picker { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; padding: 14px 18px; }
 .sp-account-picker .field { min-width: min(100%, 300px); }
 .sp-account-picker .sp-inline-field { min-width: min(100%, 190px); }
+.sp-cash-filters .sp-inline-field { flex: 1 1 155px; min-width: min(100%, 155px); }
+.sp-cash-filters :is(input, select) { width: 100%; }
+.sp-cash-table th:nth-child(3) { min-width: 150px; }
+.sp-cash-table td:nth-child(5) { overflow-wrap: anywhere; }
 
 .sp-panel { min-width: 0; padding: 0; overflow: hidden; }
 .sp-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 15px 19px; }

@@ -13,13 +13,13 @@ function paymentChip(status) {
   return `<span class="chip sp-payment-chip sp-payment-${key}">${paymentStatuses[key]}</span>`;
 }
 
-function printButton(ui) {
-  return ui.demo.can('accounting', 'print')
+function printButton(ui, section = 'accounting') {
+  return ui.demo.can(section, 'print')
     ? `<button class="btn btn-secondary" type="button" data-sp-print>${ui.icon('printer')} Print</button>`
     : '';
 }
 
-function bindAccountingActions(page, ui, actions = {}) {
+function bindReportActions(page, ui, actions = {}) {
   const print = page.querySelector('[data-sp-print]');
   const printPage = () => window.print();
   print?.addEventListener('click', printPage);
@@ -116,7 +116,7 @@ function renderLedger(ui) {
     }
   });
   updateOptions(defaultId);
-  bindAccountingActions(page, ui, { search: () => search.focus() });
+  bindReportActions(page, ui, { search: () => search.focus() });
   return page;
 }
 
@@ -184,7 +184,7 @@ function renderTrial(ui, grouped = false) {
   };
   group?.addEventListener('change', filter);
   category?.addEventListener('change', filter);
-  bindAccountingActions(page, ui, group ? { search: () => group.focus() } : {});
+  bindReportActions(page, ui, group ? { search: () => group.focus() } : {});
   return page;
 }
 
@@ -224,7 +224,7 @@ function renderProfit(ui) {
   };
   select.addEventListener('change', update);
   update();
-  bindAccountingActions(page, ui, { search: () => select.focus() });
+  bindReportActions(page, ui, { search: () => select.focus() });
   return page;
 }
 
@@ -293,7 +293,88 @@ function renderLpd(ui) {
     if (link) ui.go('accounting.ledger', { id: link.dataset.ledgerId });
   });
   update();
-  bindAccountingActions(page, ui, { search: () => search.focus() });
+  bindReportActions(page, ui, { search: () => search.focus() });
+  return page;
+}
+
+function renderCashStatement(ui) {
+  const page = secondaryPage(ui, 'Cash statement', 'Roznamcha for posted cash receipt and payment vouchers.', printButton(ui, 'reports'));
+  page.insertAdjacentHTML('beforeend', `
+    <div class="card sp-account-picker sp-cash-filters">
+      <label class="field sp-inline-field"><span>From date</span><input name="from" type="date"></label>
+      <label class="field sp-inline-field"><span>To date</span><input name="to" type="date"></label>
+      <label class="field sp-inline-field"><span>Cash or bank account</span><select name="account"></select></label>
+      <label class="field sp-inline-field"><span>Find a party or voucher</span><input name="search" type="search" placeholder="Name, code or voucher no."></label>
+    </div>
+    <div data-cash-totals></div>
+    <section class="card sp-panel sp-table-panel">
+      <div class="sp-panel-heading"><div><h2>Receipt and payment vouchers</h2><p data-cash-period></p></div></div>
+      <div class="table-wrap"><table class="data-table sp-cash-table">
+        <thead><tr><th scope="col">Date</th><th scope="col">Voucher</th><th scope="col">Received from / Paid to</th>
+          <th scope="col">Cash or bank account</th><th scope="col">Reference / Narration</th>
+          <th scope="col" class="sp-number">Received</th><th scope="col" class="sp-number">Paid</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </section>`);
+  const from = page.querySelector('[name=from]');
+  const to = page.querySelector('[name=to]');
+  const account = page.querySelector('[name=account]');
+  const search = page.querySelector('[name=search]');
+  const totals = page.querySelector('[data-cash-totals]');
+  const period = page.querySelector('[data-cash-period]');
+  const body = page.querySelector('tbody');
+  let rows = [];
+  const canOpenVoucher = ui.demo.can('financial');
+  const normalize = value => value.normalize('NFC').toLowerCase();
+
+  function update() {
+    const query = normalize(search.value.trim()).split(/\s+/).filter(Boolean);
+    const invalidRange = from.value && to.value && from.value > to.value;
+    const visible = invalidRange ? [] : rows.filter(row => {
+      if ((from.value && row.date < from.value) || (to.value && row.date > to.value) || (account.value && row.accountId !== account.value)) return false;
+      const text = normalize([row.party, row.partyUr, row.partyCode, row.number, row.reference, row.narration].join(' '));
+      return query.every(word => text.includes(word));
+    });
+    const total = kind => visible.reduce((sum, row) => sum + (row.kind === kind ? Math.round(row.amount * 10000) : 0), 0);
+    const received = total('receipt');
+    const paid = total('payment');
+    totals.innerHTML = stats(ui, [
+      ['Total received', ui.money(received / 10000), 'arrow-down'],
+      ['Total paid', ui.money(paid / 10000), 'arrow-up'],
+      ['Net voucher movement', ui.money((received - paid) / 10000), 'wallet'],
+    ]);
+    const range = from.value && to.value ? `${ui.date(from.value)} to ${ui.date(to.value)}`
+      : from.value ? `From ${ui.date(from.value)}` : to.value ? `Up to ${ui.date(to.value)}` : 'All dates';
+    period.textContent = [range, account.value && account.selectedOptions[0]?.textContent.trim(), search.value.trim()].filter(Boolean).join(' · ');
+    body.innerHTML = visible.map(row => `<tr>
+      <td class="sp-nowrap">${ui.date(row.date)}</td>
+      <td>${canOpenVoucher ? `<button class="sp-text-link" type="button" data-voucher-id="${ui.escape(row.id)}" data-kind="${row.kind}">${ui.escape(row.number)}</button>`
+        : `<span class="sp-code">${ui.escape(row.number)}</span>`}</td>
+      <td><strong>${ui.escape(row.party)}</strong>${urdu(ui, row.partyUr)}</td>
+      <td>${ui.escape(row.account)}${row.method ? `<small class="sp-cell-caption">${ui.escape(row.method)}</small>` : ''}</td>
+      <td dir="auto">${ui.escape(row.reference || row.narration || '—')}
+        ${row.reference && row.narration ? `<small class="sp-cell-caption">${ui.escape(row.narration)}</small>` : ''}</td>
+      <td class="sp-number">${row.kind === 'receipt' ? ui.money(row.amount) : '—'}</td>
+      <td class="sp-number">${row.kind === 'payment' ? ui.money(row.amount) : '—'}</td>
+    </tr>`).join('') || emptyRow(7, invalidRange ? 'From date must be on or before To date.' : 'No posted vouchers match these filters.');
+  }
+
+  function reloadRows() {
+    rows = ui.demo.cashStatement();
+    const accounts = new Map(rows.map(row => [row.accountId, `${row.account} · ${row.accountCode}`]));
+    const choices = [...accounts].sort((left, right) => left[1].localeCompare(right[1]));
+    account.innerHTML = options(ui, [['', 'All cash and bank accounts'], ...choices], account.value);
+    update();
+  }
+
+  for (const control of [from, to, account]) control.addEventListener('change', update);
+  search.addEventListener('input', update);
+  page.addEventListener('fm:show', reloadRows);
+  page.addEventListener('click', event => {
+    const voucher = event.target.closest('[data-voucher-id]');
+    if (voucher) ui.go(`financial.${voucher.dataset.kind}`, { id: voucher.dataset.voucherId, fresh: true });
+  });
+  bindReportActions(page, ui, { refresh: reloadRows, search: () => search.focus() });
   return page;
 }
 
@@ -302,6 +383,7 @@ function renderReports(route, ui) {
   const group = reportGroups[type];
   const page = secondaryPage(ui, 'Reports', 'Choose a report to see its workspace.');
   const active = group.entries.find(([id]) => id === ui.params?.id)?.[0] ?? group.entries[0][0];
+  if (active === 'cash-statement') return renderCashStatement(ui);
   page.insertAdjacentHTML('beforeend', `
     <div class="sp-report-tabs" aria-label="Report categories">
       ${Object.entries(reportGroups).map(([id, category]) => `<button type="button" class="btn btn-${type === id ? 'primary' : 'secondary'}" data-report-group="${id}" ${type === id ? 'aria-current="page"' : ''}>${category.label}</button>`).join('')}
@@ -326,7 +408,8 @@ function renderReports(route, ui) {
     const category = event.target.closest('[data-report-group]');
     const report = event.target.closest('[data-report]');
     if (category && category.dataset.reportGroup !== type) ui.go(`reports.${category.dataset.reportGroup}`);
-    if (report) select(report.dataset.report);
+    if (report?.dataset.report === 'cash-statement') ui.go('reports.cash-statement');
+    else if (report) select(report.dataset.report);
   });
   select(active);
   ui.setActions({ refresh: ui.refresh });
@@ -416,6 +499,7 @@ function renderReadView(route, ui) {
 
 export function renderSecondary(route, ui) {
   if (route.startsWith('setup.')) return renderSetup(route, ui);
+  if (route === 'reports.cash-statement') return renderCashStatement(ui);
   if (route.startsWith('reports.')) return renderReports(route, ui);
   if (Object.hasOwn(retainedFields, route)) return renderReadView(route, ui);
   return screens[route]?.(ui) ?? secondaryPage(ui, 'Page unavailable', 'Choose a workspace from the navigation menu.');

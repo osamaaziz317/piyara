@@ -2,8 +2,8 @@ import {
   CLIENTS, DOCUMENT_TYPES, OPERATIONS, SECTIONS, clerkPermissions, defaultSettings, fiscalYear, seed, today,
 } from './demo-seed.js';
 import {
-  accountBalance, allOutstanding, calculateDocumentTotals, dashboardTotals, enforceNonnegativeBalances,
-  ledgerTotals, numberValue, profitTotals, publicDocument, replay, stockSummary, trialTotals,
+  accountBalance, allOutstanding, calculateDocumentTotals, cashVoucherRows, dashboardTotals, enforceNonnegativeBalances,
+  ledgerTotals, numberValue, profitTotals, publicDocument, replay, stockSummary, trialTotals, voucherLines,
 } from './demo-accounting.js';
 import { createCredential, matchesCredential, validateNewPassword } from './credentials.js';
 
@@ -236,7 +236,7 @@ function masterUsed(data, kind, record) {
     cash: ['cashId', 'accountId', 'debitId', 'creditId', 'toId', 'fromId'],
     banks: ['cashId', 'accountId', 'debitId', 'creditId', 'toId', 'fromId'], methods: ['methodId'], salesmen: ['salesmanId'],
   };
-  return data.documents.some((doc) => (references[kind] || []).some((key) => doc[key] === record.id)
+  return data.documents.some((doc) => voucherLines(doc).some((line) => (references[kind] || []).some((key) => line[key] === record.id))
     || (kind === 'items' && doc.lines?.some((line) => line.itemId === record.id)));
 }
 
@@ -300,9 +300,18 @@ function newDocument(data, kind, values, previous, username) {
   const definition = DOCUMENT_TYPES[kind];
   const candidate = { ...previous, ...values };
   // Pick values at the service boundary so UI-only state is never persisted in postings.
-  const keys = ['partyId', 'cashId', 'accountId', 'warehouseId', 'methodId', 'itemId', 'debitId', 'creditId', 'fromId', 'toId', 'salesmanId',
-    'reference', 'narration', 'openingKind', 'openingType', 'amount', 'paid', 'quantity', 'rate', 'discount', 'terms'];
-  const record = Object.fromEntries(keys.filter((key) => candidate[key] !== undefined).map((key) => [key, candidate[key]]));
+  const lineFields = ['partyId', 'cashId', 'accountId', 'warehouseId', 'methodId', 'itemId', 'debitId', 'creditId', 'fromId', 'toId',
+    'reference', 'narration', 'openingKind', 'openingType', 'amount', 'quantity', 'rate'];
+  const pick = (source, keys) => Object.fromEntries(keys.filter((key) => source[key] !== undefined).map((key) => [key, source[key]]));
+  let record;
+  if (definition.section === 'financial' && candidate.voucherLines !== undefined) {
+    if (!Array.isArray(candidate.voucherLines) || !candidate.voucherLines.length) throw new Error('Add at least one voucher line.');
+    record = { voucherLines: candidate.voucherLines.map((line) => ({
+      ...pick(line, lineFields), reference: clean(line.reference), narration: clean(line.narration),
+    })) };
+  } else {
+    record = pick(candidate, [...lineFields, 'salesmanId', 'paid', 'discount', 'terms']);
+  }
   const allocation = previous ? null : draftNumber(data, kind);
   if (allocation) data.sequences[kind] = allocation.sequence;
   const next = data.documents.reduce((largest, row) => Math.max(largest, row.order || 0), 0) + 1;
@@ -328,6 +337,21 @@ function newDocument(data, kind, values, previous, username) {
 }
 
 function validateReferences(data, doc, previous) {
+  const priorLines = previous ? voucherLines(previous) : [];
+  for (const [index, line] of voucherLines(doc).entries()) {
+    try {
+      validateLineReferences(data, doc, line, priorLines);
+    } catch (error) {
+      if (doc.voucherLines) throw new Error(`Line ${index + 1}: ${error.message}`);
+      throw error;
+    }
+  }
+  if (doc.lines?.some(({ itemId }) => !data.masters.items.some((row) => row.id === itemId && (row.active || previous?.lines?.some((line) => line.itemId === itemId))))) {
+    throw new Error('Select an available item for each line.');
+  }
+}
+
+function validateLineReferences(data, doc, line, priorLines) {
   const cashBanks = [...data.masters.cash, ...data.masters.banks];
   const allAccounts = [...data.masters.parties, ...cashBanks];
   const requiredReferences = [
@@ -337,30 +361,29 @@ function validateReferences(data, doc, previous) {
     ['fromId', cashBanks, 'source account'], ['toId', cashBanks, 'destination account'], ['salesmanId', data.masters.salesmen, 'salesman'],
   ];
   for (const [key, rows, label] of requiredReferences) {
-    if (doc[key] && !rows.some((row) => row.id === doc[key] && (row.active || previous?.[key] === row.id))) throw new Error(`Select an available ${label}.`);
+    if (line[key] && !rows.some((row) => row.id === line[key] && (row.active || priorLines.some((prior) => prior[key] === row.id)))) {
+      throw new Error(`Select an available ${label}.`);
+    }
   }
-  if (doc.lines?.some(({ itemId }) => !data.masters.items.some((row) => row.id === itemId && (row.active || previous?.lines?.some((line) => line.itemId === itemId))))) {
-    throw new Error('Select an available item for each line.');
-  }
-  const kind = lower(doc.openingKind);
+  const kind = lower(line.openingKind);
   if (doc.kind === 'opening' && kind !== 'inventory') {
-    const accountId = doc.accountId || doc.partyId || doc.cashId;
+    const accountId = line.accountId || line.partyId || line.cashId;
     const relevant = { cash: data.masters.cash, bank: data.masters.banks, party: data.masters.parties,
       customer: data.masters.parties.filter((row) => row.accountType === 'Customer'), supplier: data.masters.parties.filter((row) => row.accountType === 'Supplier') };
     if (!relevant[kind]?.some((row) => row.id === accountId)) throw new Error('Select an account matching the balance type.');
   }
   const referenceKinds = { receipt: ['sale', 'counter'], 'sale-return': ['sale', 'counter'], 'purchase-return': ['purchase'] }[doc.kind];
-  if (referenceKinds && doc.reference) {
-    const invoice = data.documents.find((row) => lower(row.number) === lower(doc.reference));
+  if (referenceKinds && line.reference) {
+    const invoice = data.documents.find((row) => lower(row.number) === lower(line.reference));
     if (invoice) {
       const earlier = invoice.date < doc.date || (invoice.date === doc.date && invoice.order < doc.order);
-      if (!referenceKinds.includes(invoice.kind) || invoice.partyId !== doc.partyId || invoice.status !== 'posted' || !earlier) {
+      if (!referenceKinds.includes(invoice.kind) || invoice.partyId !== line.partyId || invoice.status !== 'posted' || !earlier) {
         throw new Error('Select a matching invoice posted for this party before this transaction.');
       }
-      doc.referenceInvoiceId = invoice.id;
+      line.referenceInvoiceId = invoice.id;
     }
   }
-  if (['receipt', 'payment'].includes(doc.kind) && !doc.methodId) {
+  if (['receipt', 'payment'].includes(doc.kind) && !line.methodId) {
     throw new Error('Select a payment method.');
   }
 }
@@ -725,6 +748,11 @@ export const demo = {
   ledger(accountId) {
     const current = access('accounting');
     return clone(ledgerTotals(bookFor(current.entry), accountId));
+  },
+
+  cashStatement() {
+    const current = access('reports');
+    return clone(cashVoucherRows(bookFor(current.entry), current.entry.data.masters.methods));
   },
 
   trialBalance() {

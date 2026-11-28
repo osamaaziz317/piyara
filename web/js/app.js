@@ -1,4 +1,5 @@
 import {demo, MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH} from './demo.js';
+import {voucherLines} from './demo-accounting.js';
 import {date, money, today, escape, element, icon, mark, modal, confirm, toast, feedbackSound} from './ui.js';
 import {documentRoute, renderDashboard, typeLabel} from './dashboard.js';
 import {renderEntries} from './entries.js';
@@ -26,7 +27,7 @@ const groups = [
   ]},
   {id: 'lpd', title: 'Late Payments', symbol: 'clock'},
   {id: 'reports', title: 'Reports', symbol: 'chart-column', children: [
-    ['financial', 'Financial reports'], ['inventory', 'Inventory reports']
+    ['financial', 'Financial reports'], ['cash-statement', 'Cash statement'], ['inventory', 'Inventory reports']
   ]},
   {id: 'setup', title: 'Setup', symbol: 'settings', system: true, children: [
     ['profile', 'Business profile'], ['settings', 'Business preferences'], ['users', 'Users & permissions'],
@@ -720,7 +721,8 @@ function openSearch() {
   if (demo.can('financial') || demo.can('inventory')) {
     entries.push(...demo.documents().filter(document => sectionsAllowed(documentRoute(document.kind))).map(document => ({
       primary: document.number, detail: `${typeLabel(document.kind)} · ${date(document.date)}`, symbol: 'file-text', route: documentRoute(document.kind), id: document.id,
-      match: `${document.number} ${document.reference || ''} ${document.narration || ''} ${document.party || ''} ${typeLabel(document.kind)}`
+      match: [document.number, typeLabel(document.kind), ...voucherLines(document)
+        .flatMap(line => [line.reference, line.narration, line.party, line.partyUr])].filter(Boolean).join(' ')
     })));
   }
   const normalize = value => value.normalize('NFC').toLocaleLowerCase('en-PK');
