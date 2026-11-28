@@ -7,7 +7,7 @@ import {
 export const masterGroups = [
   {
     name: "Accounts and parties",
-    keys: ["parties", "customers", "suppliers", "groups", "cash", "banks", "methods", "salesmen"]
+    keys: ["parties", "groups", "cash", "banks", "methods", "salesmen"]
   },
   {
     name: "Items and locations",
@@ -26,9 +26,7 @@ export const masterDefinitions = {
   cash: { title: "Cash accounts", singular: "cash account", urdu: "نقد اکاؤنٹس", icon: "wallet", description: "Manage the cash accounts available for vouchers." },
   banks: { title: "Banks", singular: "bank", urdu: "بینک", icon: "building", description: "Manage bank accounts for receipts, payments and transfers." },
   methods: { title: "Payment methods", singular: "payment method", urdu: "ادائیگی کے طریقے", icon: "credit-card", description: "Maintain the payment methods available on vouchers." },
-  salesmen: { title: "Salesmen", singular: "salesman", urdu: "سیلز مین", icon: "users", description: "Manage sales staff and view their cash payment voucher history." },
-  suppliers: { title: "Suppliers", singular: "supplier", urdu: "سپلائرز", icon: "truck", description: "Maintain supplier accounts, contact details and terms.", type: "party", accountType: "Supplier" },
-  customers: { title: "Customers", singular: "customer", urdu: "گاہک", icon: "users", description: "Maintain customer accounts, credit limits and terms.", type: "party", accountType: "Customer" }
+  salesmen: { title: "Salesmen", singular: "salesman", urdu: "سیلز مین", icon: "users", description: "Manage sales staff and view their cash payment voucher history." }
 };
 
 const accountTypes = ["Customer", "Supplier", "Expense", "Income", "Asset", "Liability", "Equity", "Other"];
@@ -85,13 +83,10 @@ function controlsFor(ui, kind, record = {}) {
           <small class="entry-field-hint" id="entry-city-caption"></small>`
       },
       input("Complete address", "address", { extra: 'maxlength="200" dir="auto"' }),
-      def.accountType ? {
-        name: "accountType", label: "Account type", value: def.accountType,
-        html: textInput("accountType", def.accountType, ui, "readonly")
-      } : select("Account type", "accountType", choices(accountTypes), { required: true, value: "Customer" }),
+      select("Account type", "accountType", choices(accountTypes), { required: true, value: "Customer" }),
       select("Account group", "groupId", lookup(ui, "groups", record.groupId)),
       money("Opening balance", "openingBalance"),
-      select("Opening balance type", "openingType", choices(balanceTypes), { value: def.accountType === "Supplier" ? "Credit" : "Debit", required: true }),
+      select("Opening balance type", "openingType", choices(balanceTypes), { value: "Debit", required: true }),
       money("Credit limit", "creditLimit", settings.creditLimit ?? 0),
       input("Payment terms (days)", "paymentTerms", {
         value: settings.paymentTerms ?? 30, number: true, extra: 'type="number" min="0" max="3650" step="1" inputmode="numeric"'
@@ -230,6 +225,8 @@ export function renderMaster(kind, ui) {
     extraToolbar: `<label class="entry-filter"><span class="entry-visually-hidden">Status</span><select name="status" data-table-filter>
         <option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option>
       </select></label>
+      ${kind === "parties" ? `<label class="entry-filter"><span class="entry-visually-hidden">Account type</span><select name="accountType" data-table-filter>
+        ${optionList(choices(accountTypes), "", ui, "All account types")}</select></label>` : ""}
       ${showLowStock ? `<label class="entry-filter"><span class="entry-visually-hidden">Stock level</span><select name="stock" data-table-filter>
         <option value="">All stock levels</option><option value="low"${ui.params?.lowStock ? " selected" : ""}>Low stock</option>
       </select></label>` : ""}
@@ -237,7 +234,9 @@ export function renderMaster(kind, ui) {
     extraFilter: (root, row) => {
       const status = root.querySelector('[name="status"]').value;
       const stock = root.querySelector('[name="stock"]')?.value;
-      return (!status || row.active === (status === "active")) && (!stock || row.stock < row.minimumStock);
+      const type = root.querySelector('[name="accountType"]')?.value;
+      return (!status || row.active === (status === "active")) && (!stock || row.stock < row.minimumStock)
+        && (!type || row.accountType === type);
     },
     onSelect: record => {
       selected = record;

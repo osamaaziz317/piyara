@@ -11,7 +11,7 @@ const groups = [
     ['parties', 'Party accounts'], ['items', 'Items'], ['cities', 'Cities'],
     ['categories', 'Item categories'], ['units', 'Units of measurement'], ['groups', 'Account groups'],
     ['warehouses', 'Warehouses'], ['cash', 'Cash accounts'], ['banks', 'Banks'],
-    ['methods', 'Payment methods'], ['salesmen', 'Salesmen'], ['suppliers', 'Suppliers'], ['customers', 'Customers']
+    ['methods', 'Payment methods'], ['salesmen', 'Salesmen']
   ]},
   {id: 'financial', title: 'Financial Transactions', symbol: 'wallet', children: [
     ['receipt', 'Cash receipt voucher'], ['payment', 'Cash payment voucher'], ['opening', 'Opening balances'],
