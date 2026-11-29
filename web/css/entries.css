@@ -174,6 +174,8 @@
 .entry-required { color: #97506b; }
 .entry-field-hint { color: var(--muted); font-size: 11px; }
 .entry-field-hint .entry-urdu { margin-left: 4px; }
+.entry-payment-terms { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); gap: 8px; }
+.entry-payment-terms :is(input, select) { width: 100%; }
 .entry-line-card { padding-bottom: 10px; }
 .entry-line-card .table-wrap { margin: 0 -1px; }
 .entry-lines th:first-child { width: 40%; }

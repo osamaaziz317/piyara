@@ -429,7 +429,7 @@ function renderDocument(section, kind, ui) {
     const tradeHeader = trade ? [
       lookup(trade.partyLabel, "partyId", trade.party, record.partyId, { required: kind !== "counter", placeholder: kind === "counter" ? "Walk-in customer" : "Search party accounts", title: trade.party === "suppliers" ? "Supplier accounts" : "Party accounts" }),
       lookup("Warehouse", "warehouseId", "warehouses", currentWarehouse, { required: true }),
-      kind === "sale" ? entryField(ui, "Payment terms (days)", "terms", record.terms ?? settings.paymentTerms ?? 30, { required: true, type: "number", step: 1, max: 3650 }) : "",
+      kind === "sale" ? entryField(ui, "Payment terms (days)", "terms", record.terms === null ? "" : record.terms ?? settings.paymentTerms ?? 30, { type: "number", step: 1, max: 3650 }) : "",
       trade.returnType ? entryField(ui, `${trade.returnType} reference`, "reference", record.reference, { hint: "Enter the original invoice number if available." })
         : entryField(ui, "Reference number", "reference", record.reference)
     ].join("") : "";
@@ -535,7 +535,7 @@ function renderDocument(section, kind, ui) {
         describe: row => source === "items" ? `${row.stock ?? 0} in stock` : accountDescription(ui, row),
         select: row => {
           setSelection(wrapper, row);
-          if (name === "partyId" && kind === "sale" && row.paymentTerms != null) get("terms").value = row.paymentTerms;
+          if (name === "partyId" && kind === "sale") get("terms").value = row.paymentTerms ?? "";
           if (kind === "opening" && name === "itemId") {
             rowFields.querySelector('[name="rate"]').value = row.purchasePrice || 0;
             updateTotals();
@@ -701,7 +701,8 @@ function renderDocument(section, kind, ui) {
         if (!form.reportValidity() || !validLookups(form)) return;
         for (const [key, value] of new FormData(form)) {
           if (key === "date" || key === "number") continue;
-          data[key] = ["paid", "discount", "terms"].includes(key) ? Number(value) : value;
+          data[key] = key === "terms" && value === "" ? null
+            : ["paid", "discount", "terms"].includes(key) ? Number(value) : value;
         }
         data.lines = lineRows();
         if (!data.lines.length) {

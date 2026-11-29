@@ -88,9 +88,20 @@ function controlsFor(ui, kind, record = {}) {
       money("Opening balance", "openingBalance"),
       select("Opening balance type", "openingType", choices(balanceTypes), { value: "Debit", required: true }),
       money("Credit limit", "creditLimit", settings.creditLimit ?? 0),
-      input("Payment terms (days)", "paymentTerms", {
-        value: settings.paymentTerms ?? 30, number: true, extra: 'type="number" min="0" max="3650" step="1" inputmode="numeric"'
-      }),
+      (() => {
+        const terms = record.paymentTerms === null ? null : record.paymentTerms ?? settings.paymentTerms ?? 30;
+        return {
+          name: "paymentTerms", label: "Payment terms", number: true,
+          html: `<div class="entry-payment-terms">
+            <select name="paymentTermsMode" data-enter aria-label="Payment terms option">
+              <option value="days"${terms === null ? "" : " selected"}>Set days</option>
+              <option value="none"${terms === null ? " selected" : ""}>None</option>
+            </select>
+            <input name="paymentTerms" type="number" min="0" max="3650" step="1" inputmode="numeric" required
+              value="${ui.escape(terms ?? "")}"${terms === null ? " disabled" : ""}>
+          </div>`
+        };
+      })(),
       notes("Remarks", "remarks"), status
     ];
   }
@@ -260,6 +271,7 @@ export function renderMaster(kind, ui) {
     const value = record[attribute.name];
     if (attribute.name === "active") return record.active ? "Active" : "Inactive";
     if (attribute.name === "urdu") return urdu(value, ui) || "—";
+    if (attribute.name === "paymentTerms") return value == null ? "None" : `${ui.escape(value)} days`;
     if (["openingBalance", "creditLimit", "purchasePrice", "salePrice"].includes(attribute.name)) {
       return ui.escape(ui.money(value || 0));
     }
@@ -337,7 +349,12 @@ export function renderMaster(kind, ui) {
       const values = Object.fromEntries(new FormData(content));
       values.code = values.code.trim();
       for (const attr of attributes) {
-        values[attr.name] = attr.number ? Number(values[attr.name]) : values[attr.name]?.trim();
+        if (attr.name === "paymentTerms") {
+          values.paymentTerms = values.paymentTermsMode === "none" ? null : Number(values.paymentTerms);
+          delete values.paymentTermsMode;
+        } else {
+          values[attr.name] = attr.number ? Number(values[attr.name]) : values[attr.name]?.trim();
+        }
       }
       values.active = values.active === "true";
       if (record) values.id = record.id;
@@ -384,6 +401,10 @@ export function renderMaster(kind, ui) {
       content.addEventListener("keydown", event => enterAdvance(event, content, save));
       content.addEventListener("focusin", event => {
         if (event.target.matches('input[type="number"]')) event.target.select();
+      });
+      content.addEventListener("change", event => {
+        if (event.target.name !== "paymentTermsMode") return;
+        content.elements.namedItem("paymentTerms").disabled = event.target.value === "none";
       });
       content.addEventListener("input", () => ui.setDirty?.(original !== values()));
       modal.dialog.addEventListener("cancel", event => {

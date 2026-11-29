@@ -365,8 +365,14 @@ export function replay(state) {
       doc.partyUr = doc.voucherLines.length === 1 ? doc.voucherLines[0].partyUr || '' : '';
     }
     if (doc.kind === 'sale' || doc.kind === 'counter') {
-      doc.terms = numberValue(data.terms ?? party?.paymentTerms ?? state.settings.paymentTerms, 'Payment terms', { max: 3650, integer: true });
-      doc.dueDate = addDays(doc.date, doc.terms);
+      const terms = doc.terms !== undefined ? doc.terms : party?.paymentTerms ?? state.settings.paymentTerms;
+      if (terms == null) {
+        doc.terms = null;
+        delete doc.dueDate;
+      } else {
+        doc.terms = numberValue(terms, 'Payment terms', { max: 3650, integer: true });
+        doc.dueDate = addDays(doc.date, doc.terms);
+      }
     }
     doc.entries = post(doc, entries);
     posted.push(doc);
@@ -517,16 +523,16 @@ export function partyInvoices(book, accountId, asOf = today()) {
   }
   return invoices.map((invoice) => {
     const outstanding = invoice.total - invoice.paid - invoice.returned;
-    const distance = Math.round((Date.parse(asOf) - Date.parse(invoice.dueDate)) / 86400000);
-    const daysOverdue = outstanding > 0 ? Math.max(0, distance) : 0;
-    const status = outstanding <= 0 ? 'paid' : distance > 0 ? 'overdue' : distance > -8 ? 'due-soon' : 'current';
+    const distance = invoice.dueDate ? Math.round((Date.parse(asOf) - Date.parse(invoice.dueDate)) / 86400000) : null;
+    const daysOverdue = outstanding > 0 && distance !== null ? Math.max(0, distance) : 0;
+    const status = outstanding <= 0 ? 'paid' : distance === null ? 'no-terms' : distance > 0 ? 'overdue' : distance > -8 ? 'due-soon' : 'current';
     return { ...invoice, total: toMajor(invoice.total), paid: toMajor(invoice.paid), returned: toMajor(invoice.returned), outstanding: toMajor(outstanding), daysOverdue, status };
   });
 }
 
 export function allOutstanding(book) {
   return [...book.partyDocuments.keys()].flatMap((id) => partyInvoices(book, id)).filter((invoice) => invoice.outstanding > 0)
-    .sort((left, right) => left.dueDate.localeCompare(right.dueDate) || left.party.localeCompare(right.party));
+    .sort((left, right) => (left.dueDate || left.date).localeCompare(right.dueDate || right.date) || left.party.localeCompare(right.party));
 }
 
 export function ledgerTotals(book, accountId, period) {

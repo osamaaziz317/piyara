@@ -217,10 +217,11 @@ function draftNumber(data, kind) {
   const prefix = data.settings.numbering[kind] || definition.prefix;
   const taken = new Set(data.documents.map(({ number }) => lower(number)));
   let sequence = data.sequences[kind] || 0;
+  const width = kind === 'receipt' || kind === 'payment' ? 4 : 5;
   let number;
   do {
     sequence += 1;
-    number = `${prefix}-${String(sequence).padStart(5, '0')}`;
+    number = `${prefix}-${String(sequence).padStart(width, '0')}`;
   } while (taken.has(lower(number)));
   return { sequence, number };
 }
@@ -268,7 +269,9 @@ function validateMaster(data, list, kind, values, previous) {
     row.cityCode = clean(row.cityCode);
     if (row.cityCode && !data.masters.cities.some((city) => lower(city.code) === lower(row.cityCode))) throw new Error('Enter an existing city code.');
     row.creditLimit = numberValue(row.creditLimit, 'Credit limit');
-    row.paymentTerms = numberValue(row.paymentTerms ?? data.settings.paymentTerms, 'Payment terms', { integer: true, max: 3650 });
+    if (row.paymentTerms !== null) {
+      row.paymentTerms = numberValue(row.paymentTerms ?? data.settings.paymentTerms, 'Payment terms', { integer: true, max: 3650 });
+    }
   }
   if (accountsWithBalances.has(list)) {
     row.openingBalance = numberValue(row.openingBalance, 'Opening balance');
@@ -357,7 +360,7 @@ function newDocument(data, kind, values, previous, username) {
   });
   record.reference = clean(record.reference);
   record.narration = clean(record.narration);
-  if (record.terms === '') delete record.terms;
+  if (record.terms === '') record.terms = null;
   if (definition.section === 'inventory') {
     record.warehouseId ||= data.masters.warehouses.find((row) => row.active)?.id;
     record.lines = (candidate.lines ?? []).map(({ itemId, quantity, rate, discount, tax }, index) => {

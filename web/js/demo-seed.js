@@ -175,7 +175,7 @@ export function seed(client) {
   const masters = sampleMasters(tyres);
   const settings = defaultSettings();
   const documents = [];
-  const sequences = { purchase: tyres ? 480 : 1036, sale: tyres ? 380 : 1032, counter: 348, receipt: 144, payment: 78 };
+  const sequences = { purchase: tyres ? 480 : 1036, sale: tyres ? 380 : 1032, counter: 348, receipt: 0, payment: 0 };
 
   function add(kind, date, data) {
     const sequence = (sequences[kind] || 0) + 1;
@@ -216,8 +216,6 @@ export function seed(client) {
       terms: month === 6 ? 28 : 21, lines: mainLines, narration: 'Monthly wholesale order',
     });
     add('counter', dated(11), { warehouseId, cashId: 'cash-counter', paid: line(4, 25 + month * 8, false).rate * (25 + month * 8), lines: [line(4, 25 + month * 8, false)], narration: 'Counter order' });
-    add('payment', dated(14), { partyId: 'supplier-a', cashId: 'bank-main', methodId: 'method-bank', amount: Math.round(total * 0.53), reference: '', narration: 'Supplier settlement' });
-    add('payment', dated(17), { partyId: 'expense-transport', cashId: 'cash-petty', methodId: 'method-cash', amount: 15400 + month * 1180, narration: 'Freight and local deliveries' });
   }
   add('opening', monthDate(date, -6, 1), { openingKind: 'Inventory', itemId: 'item-g', warehouseId, quantity: 2, rate: masters.items[6].purchasePrice, narration: 'Opening stock count adjustment' });
   add('transfer', monthDate(date, -5, 1), { fromId: 'bank-main', toId: 'cash-petty', amount: 140000, narration: 'Petty cash float' });
@@ -227,12 +225,10 @@ export function seed(client) {
   add('sale-return', monthDate(date, -1, 24), { partyId: originalSale.partyId, warehouseId, paid: 0, lines: [line(1, 2, false)], reference: originalSale.number, referenceInvoiceId: originalSale.id, narration: 'Wrong size returned in original packaging' });
   add('purchase-return', addDays(date, -4), { partyId: purchase.partyId, warehouseId, paid: 0, lines: [line(3, 2, true)], reference: purchase.number, referenceInvoiceId: purchase.id, narration: 'Over-supplied stock returned' });
   add('sale', addDays(date, -22), { partyId: 'party-d', warehouseId, cashId: 'cash-counter', paid: 0, terms: 7, lines: [line(1, tyres ? 5 : 32, false), line(3, tyres ? 5 : 26, false)], narration: 'Credit order' });
-  const partial = add('sale', addDays(date, -12), { partyId: 'party-a', warehouseId, cashId: 'bank-main', paid: 8500, terms: 14, lines: [line(0, tyres ? 5 : 47, false), line(1, tyres ? 3 : 38, false)], narration: 'Wholesale distribution order' });
+  add('sale', addDays(date, -12), { partyId: 'party-a', warehouseId, cashId: 'bank-main', paid: 8500, terms: 14, lines: [line(0, tyres ? 5 : 47, false), line(1, tyres ? 3 : 38, false)], narration: 'Wholesale distribution order' });
   add('breakage-receive', addDays(date, -7), { partyId: 'party-c', warehouseId, paid: 0, lines: [{ ...line(0, 3, true), rate: 210 }], narration: 'Damaged stock received' });
   add('breakage-dispatch', addDays(date, -4), { partyId: 'supplier-b', warehouseId, paid: 0, lines: [{ ...line(0, 1, true), rate: 210 }], narration: 'One damaged unit sent to supplier' });
-  add('receipt', addDays(date, -3), { partyId: 'party-a', cashId: 'bank-main', methodId: 'method-bank', amount: 58500, reference: partial.number, referenceInvoiceId: partial.id, narration: 'Partial invoice payment' });
   add('counter', addDays(date, -2), { warehouseId, cashId: 'cash-counter', paid: line(2, 16, false).rate * 16, lines: [line(2, 16, false)], narration: 'Walk-in counter sale' });
-  add('payment', addDays(date, -1), { partyId: 'supplier-b', cashId: 'bank-main', methodId: 'method-bank', amount: 76000, reference: 'IBFT-87068', narration: 'Supplier payment' });
   add('purchase', date, { partyId: 'supplier-a', warehouseId, paid: 0, lines: [line(1, tyres ? 17 : 112, true)], narration: 'Stock replenishment' });
   add('sale', date, { partyId: 'party-c', warehouseId, cashId: 'cash-counter', paid: 0, terms: 30, lines: [line(0, tyres ? 4 : 53, false), line(4, tyres ? 8 : 91, false)], narration: 'Credit invoice' });
 

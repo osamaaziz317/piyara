@@ -7,6 +7,7 @@ const paymentStatuses = {
   overdue: 'Overdue',
   'due-soon': 'Due soon',
   current: 'Within terms',
+  'no-terms': 'No terms',
 };
 
 function paymentChip(status) {
@@ -281,7 +282,7 @@ function renderLpd(ui) {
     body.innerHTML = visible.map(row => `<tr>
       <td><span class="sp-code">${ui.escape(row.number)}</span><small class="sp-cell-caption">${ui.date(row.date)}</small></td>
       <td>${partyButton(row)}</td>
-      <td class="sp-nowrap">${ui.date(row.dueDate)}<small class="sp-cell-caption">${ui.escape(row.terms)} days</small></td>
+      <td class="sp-nowrap">${ui.date(row.dueDate)}<small class="sp-cell-caption">${row.terms == null ? 'No payment terms' : `${ui.escape(row.terms)} days`}</small></td>
       <td class="sp-number">${ui.money(row.paid)}</td>
       <td class="sp-number"><strong>${ui.money(row.outstanding)}</strong></td>
       <td>${paymentChip(row.status)}${row.daysOverdue ? `<small class="sp-cell-caption">${ui.escape(row.daysOverdue)} days overdue</small>` : ''}</td>
