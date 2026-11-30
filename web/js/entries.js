@@ -1,6 +1,7 @@
 import { calculateDocumentTotals } from "./demo.js";
 import { voucherLines, voucherLineTotal } from "./demo-accounting.js";
 import { masterDefinitions, masterGroups, renderMaster } from "./masters.js";
+import { feedbackSound } from "./ui.js";
 import {
   bilingual, button, enterAdvance, errors, field, findMatch, icon, listTable, makePage,
   optionList, printRecord, setupPicker, tabFields, textInput, urdu
@@ -641,8 +642,18 @@ function renderDocument(section, kind, ui) {
 
     function nextLine(row) {
       let next = row.nextElementSibling;
-      if (!next) next = addLine();
-      next.querySelector(lineStart).focus();
+      if (!next) {
+        next = addLine();
+        if (!trade) feedbackSound("success");
+      }
+      const start = next.querySelector(lineStart);
+      start.focus();
+      requestAnimationFrame(() => {
+        if (!next.isConnected || !next.contains(document.activeElement)) return;
+        const headerBottom = form.closest(".workspace-main")?.querySelector(".workspace-header")?.getBoundingClientRect().bottom ?? 0;
+        const scrollBy = next.getBoundingClientRect().top - headerBottom - 12;
+        if (scrollBy > 0) window.scrollBy({ top: scrollBy, behavior: "auto" });
+      });
     }
 
     function pickItem(control) {
@@ -755,7 +766,10 @@ function renderDocument(section, kind, ui) {
       "line-add": () => {
         const available = selectLines().find(row => trade ? !row.dataset.itemId : emptyVoucherRow(row));
         if (available) available.querySelector(lineStart).focus();
-        else addLine({}, true);
+        else {
+          addLine({}, true);
+          if (!trade) feedbackSound("success");
+        }
       },
       "line-remove": target => {
         const line = target.closest("tr, [data-voucher-line]");
@@ -777,6 +791,14 @@ function renderDocument(section, kind, ui) {
       else handlers[control.dataset.action]?.(control);
     });
     form.addEventListener("focusin", event => {
+      if (event.target.matches("[data-enter]")) {
+        const target = event.target;
+        requestAnimationFrame(() => {
+          if (target.isConnected && document.activeElement === target) {
+            target.scrollIntoView({ block: "nearest", behavior: "auto" });
+          }
+        });
+      }
       if (event.target.matches('[data-line-input="rate"], [name="date"]')) event.target.select();
     });
     form.addEventListener("click", event => {
@@ -806,6 +828,18 @@ function renderDocument(section, kind, ui) {
       if (trade && input.matches('[data-line-input="rate"], [data-line-input="tax"]')) {
         event.preventDefault();
         if (input.reportValidity()) nextLine(input.closest("tr"));
+        return;
+      }
+      if (!trade && (kind === "receipt" || kind === "payment") && input.name === "reference") {
+        event.preventDefault();
+        if (!input.reportValidity()) return;
+        const row = input.closest("[data-voucher-line]");
+        const narration = row.querySelector('[name="narration"]');
+        const previousNarration = row.previousElementSibling?.querySelector('[name="narration"]');
+        if (previousNarration) narration.value = previousNarration.value;
+        narration.focus();
+        if (previousNarration) narration.select();
+        trackDraft();
         return;
       }
       if (!trade && input.name === "narration") {
