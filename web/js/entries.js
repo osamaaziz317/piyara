@@ -436,7 +436,7 @@ function renderDocument(section, kind, ui) {
     ].join("") : "";
     const lineTable = trade ? `
       <section class="card entry-form-card entry-line-card">
-        <header class="entry-form-card-header"><div><h2>Items</h2>${kind === "sale" ? '<p class="muted">Select an item, then press Enter through quantity and rate.</p>' : ""}</div>
+        <header class="entry-form-card-header"><div><h2>Items</h2><p class="muted">Select an item, then press Enter through quantity, rate${trade.damaged ? "" : ", discount and tax"}.</p></div>
           ${button(ui, "line-add", "Add line", "plus", "secondary")}</header>
         <div class="table-wrap"><table class="data-table entry-table entry-lines">
           <thead><tr><th scope="col">Item</th><th scope="col">Quantity</th><th scope="col">Rate</th>
@@ -452,13 +452,13 @@ function renderDocument(section, kind, ui) {
       <section class="card entry-form-card entry-totals-card">
         <div class="entry-form-grid form-grid entry-settlement">
           ${trade.payment ? lookup("Cash or bank account", "cashId", "settlement", currentCash) : ""}
-          ${trade.payment ? entryField(ui, trade.payment, "paid", record.paid ?? 0, { type: "number", step }) : ""}
+          ${trade.payment ? entryField(ui, trade.payment, "paid", record.paid ?? 0, { type: "number", step: 1 }) : ""}
           ${noteField(ui, record.narration)}
           <p class="inline-error entry-field-wide" data-calculation-error role="alert" hidden></p>
         </div>
         <div class="entry-totals">
           <div><span>Subtotal</span><strong data-total="subtotal"></strong></div>
-          ${trade.damaged ? "" : `<div><label class="entry-totals-input"><span>Invoice discount</span>${textInput("discount", record.discount ?? 0, ui, `type="number" min="0" step="${step}" data-enter inputmode="decimal"`)}</label></div>
+          ${trade.damaged ? "" : `<div><label class="entry-totals-input"><span>Invoice discount</span>${textInput("discount", record.discount ?? 0, ui, 'type="number" min="0" step="1" data-enter inputmode="decimal"')}</label></div>
           <div><span>Line discounts</span><strong data-total="lineDiscount"></strong></div>
           <div><span>Tax</span><strong data-total="tax"></strong></div>`}
           <div class="entry-grand-total"><span>Grand total</span><strong data-total="total"></strong></div>
@@ -632,7 +632,7 @@ function renderDocument(section, kind, ui) {
       row.innerHTML = `<td><button type="button" class="entry-select" data-enter data-line-item aria-label="Select item" aria-haspopup="dialog"><span data-selection>${label}</span>${icon(ui, "search", 16)}</button></td>
         <td>${valueInput("quantity", "Quantity", 1, 1, null, true)}</td>
         <td>${valueInput("rate", "Rate", 1, 0, null, true)}</td>
-        ${trade.damaged ? "" : `<td>${valueInput("discount", "Line discount", step)}</td><td>${valueInput("tax", "Tax percent", 0.0001, 0, 100)}</td>`}
+        ${trade.damaged ? "" : `<td>${valueInput("discount", "Line discount", 1)}</td><td>${valueInput("tax", "Tax percent", 1, 0, 100)}</td>`}
         <td class="entry-line-amount" data-line-total>—</td>
         <td><button type="button" class="btn btn-ghost btn-icon" data-action="line-remove" aria-label="Remove item line" ${selected ? "" : "disabled"}>${icon(ui, "x", 16)}</button></td>`;
       lines.append(row);
@@ -825,7 +825,7 @@ function renderDocument(section, kind, ui) {
     form.addEventListener("keydown", event => {
       if (event.key !== "Enter" || event.isComposing || event.shiftKey) return;
       const input = event.target;
-      if (trade && input.matches('[data-line-input="rate"], [data-line-input="tax"]')) {
+      if (trade && (input.matches('[data-line-input="tax"]') || (trade.damaged && input.matches('[data-line-input="rate"]')))) {
         event.preventDefault();
         if (input.reportValidity()) nextLine(input.closest("tr"));
         return;
