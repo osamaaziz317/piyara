@@ -855,5 +855,10 @@ setInterval(() => {
     toast('Session ended. Sign in to continue.', 'info');
   } else updateClock();
 }, 1000);
-if (demo.session()) renderShell();
-else renderLogin();
+if (demo.session()) {
+  renderShell();
+  resizeDesktopWindow({action: 'maximize'}).catch(failure => {
+    console.error(failure);
+    toast(failure.message, 'error');
+  });
+} else renderLogin();

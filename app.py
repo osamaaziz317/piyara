@@ -20,6 +20,7 @@ WEB_ROOT = Path(__file__).resolve().parent / "web"
 ADDRESS = "127.0.0.1"
 DEFAULT_PORT = 8765
 DEFAULT_WINDOW_SIZE = (1440, 940)
+INITIAL_LOGIN_WINDOW_SIZE = (820, 620)
 WINDOW_ACTIONS = {"minimize", "maximize", "restore", "close-window", "resize-login", "default-size"}
 WEB_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -63,6 +64,7 @@ def control_windows_browser(process_id, action, size=None):
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, wintypes.LPDWORD]
     user32.IsWindowVisible.argtypes = [wintypes.HWND]
     user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, wintypes.INT]
+    user32.ShowWindow.argtypes = [wintypes.HWND, wintypes.INT]
     user32.ShowWindowAsync.argtypes = [wintypes.HWND, wintypes.INT]
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user32.EnumWindows.argtypes = [enum_callback, wintypes.LPARAM]
@@ -103,6 +105,8 @@ def control_windows_browser(process_id, action, size=None):
         return bool(user32.PostMessageW(windows[0], 0x0010, 0, 0))
     if action in {"resize-login", "default-size"}:
         window = windows[0]
+        if action == "resize-login":
+            user32.ShowWindow(window, 9)
         if action == "default-size":
             width, height = DEFAULT_WINDOW_SIZE
         else:
@@ -276,7 +280,7 @@ def main():
             server.browser = subprocess.Popen([
                 browser, f"--app={url}", f"--user-data-dir={profile.resolve()}",
                 "--no-first-run", "--no-default-browser-check", "--disable-background-mode",
-                f"--window-size={DEFAULT_WINDOW_SIZE[0]},{DEFAULT_WINDOW_SIZE[1]}",
+                f"--window-size={INITIAL_LOGIN_WINDOW_SIZE[0]},{INITIAL_LOGIN_WINDOW_SIZE[1]}",
             ])
         except OSError as error:
             parser.exit(1, f"Could not open the FM Solutions desktop window. {error}\n")

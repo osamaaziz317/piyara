@@ -1,13 +1,21 @@
 import { DOCUMENT_TYPES } from './demo-seed.js';
 import { printRecord } from './entry-ui.js';
-import { options } from './secondary-components.js';
 
 const route = 'accounting.ledger';
 const amount = new Intl.NumberFormat('en-PK', { maximumFractionDigits: 4 });
+const accountNameOrder = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
 const reportMonth = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' });
 const dateText = value => `${value.slice(8, 10)}-${reportMonth.format(new Date(`${value}T00:00:00Z`)).toUpperCase()}-${value.slice(2, 4)}`;
 const shortDate = value => `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(2, 4)}`;
 const formatDateInput = value => value ? `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(0, 4)}` : '';
+function negativeMoney(ui, value) {
+  const formatted = ui.money(Math.abs(value));
+  const separator = formatted.search(/\s/u);
+  return separator < 0
+    ? `-${formatted}`
+    : `${formatted.slice(0, separator)} -${formatted.slice(separator + 1)}`;
+}
+
 function parseDateInput(value) {
   const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(value);
   if (!match) return '';
@@ -142,11 +150,15 @@ export function renderPartyLedger(ui) {
   page.className = 'page secondary-page party-ledger-view';
   page.setAttribute('aria-label', 'Party ledger');
   const groups = [['parties', 'Parties'], ['cash', 'Cash accounts'], ['banks', 'Bank accounts']]
-    .map(([collection, label]) => [label, ui.demo.list(collection).map(({ id, name, urdu, code }) => [id, [name, urdu, code].filter(Boolean).join(' · ')])]);
+    .map(([collection, label]) => [label, ui.demo.list(collection)]);
+  const showBalances = ui.demo.can('accounting', 'financial');
+  const pageHeading = `<header class="page-header ledger-page-heading">
+    <h1>PARTY LEDGER <span class="urdu" lang="ur" dir="rtl">کھاتہ</span></h1>
+  </header>`;
   const id = ui.params?.id;
-  if (id && groups.some(([, choices]) => choices.some(([value]) => value === id))) {
+  if (id && groups.some(([, choices]) => choices.some(row => row.id === id))) {
     const canPrint = ui.demo.can('accounting', 'print');
-    page.innerHTML = `<div class="ledger-actions no-print">
+    page.innerHTML = `${pageHeading}<div class="ledger-actions no-print">
       <button class="btn btn-secondary" type="button" data-ledger-back>${ui.icon('arrow-left')} Accounts</button>
       ${canPrint ? `<button class="btn btn-secondary" type="button" data-ledger-print>${ui.icon('printer')} Print</button>` : ''}
     </div><div class="party-ledger-preview"></div>`;
@@ -183,43 +195,76 @@ export function renderPartyLedger(ui) {
     return page;
   }
 
-  page.innerHTML = `<form class="card sp-account-picker ledger-period-filter" data-ledger-select>
-    <label class="field"><span>ACCOUNT</span><select name="account" required></select></label>
+  page.innerHTML = `${pageHeading}<form class="card sp-account-picker ledger-period-filter" data-ledger-select>
     <label class="field sp-inline-field"><span>Find an account</span><input name="account-search" type="search" placeholder="Name or account code"></label>
+    <div class="table-wrap ledger-account-results"><table class="data-table">
+      <thead><tr><th scope="col">Party / Account</th><th scope="col">Code</th><th scope="col" class="sp-number">Balance</th></tr></thead>
+      <tbody data-account-results></tbody>
+    </table></div>
     <label class="field"><span>Start date (DD-MM-YYYY)</span><input name="from" type="text" inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off"></label>
     <label class="field"><span>End date (DD-MM-YYYY)</span><input name="to" type="text" inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off"></label>
     <button class="btn btn-primary" type="submit">View ledger</button>
   </form>`;
   const selectionForm = page.querySelector('[data-ledger-select]');
-  const picker = page.querySelector('select');
   const search = page.querySelector('[name="account-search"]');
+  const accountResults = page.querySelector('[data-account-results]');
   const from = page.querySelector('[name="from"]');
   const to = page.querySelector('[name="to"]');
+  let selectedAccountId = '';
   search.value = ui.params?.search ?? '';
   from.value = formatDateInput(ui.params?.from ?? '');
   to.value = formatDateInput(ui.params?.to ?? ui.today());
   const initializeStartDate = () => {
-    if (!picker.value || from.value) return;
-    from.value = formatDateInput(ui.demo.ledger(picker.value).from);
+    if (!selectedAccountId || from.value) return;
+    from.value = formatDateInput(ui.demo.ledger(selectedAccountId).from);
   };
   const focusAndSelect = input => {
     input.focus();
     input.select();
   };
-  const updateOptions = () => {
+  const updateAccountResults = () => {
     const query = search.value.trim().toLowerCase();
-    const matches = groups.map(([label, choices]) => {
-      const visible = choices.filter(([, name]) => name.toLowerCase().includes(query));
-      return visible.length ? `<optgroup label="${label}">${options(ui, visible, '')}</optgroup>` : '';
-    }).join('');
-    picker.innerHTML = `<option value="" selected disabled>${matches ? 'Select an account' : 'No accounts match'}</option>${matches}`;
-    picker.disabled = !matches;
+    const matches = groups.flatMap(([label, choices]) => choices
+      .filter(row => `${row.name} ${row.urdu || ''} ${row.code}`.toLowerCase().includes(query))
+      .map(row => ({ ...row, groupLabel: label })))
+      .sort((a, b) => accountNameOrder.compare(a.name, b.name)
+        || accountNameOrder.compare(a.code || '', b.code || ''));
+    accountResults.innerHTML = matches.map(row => {
+      const balance = Number(row.balance || 0);
+      const balanceText = !showBalances ? '—'
+        : balance > 0 ? `${ui.money(balance)} Dr`
+          : balance < 0 ? `${negativeMoney(ui, balance)} Cr`
+            : `${ui.money(0)} NIL`;
+      const selected = row.id === selectedAccountId;
+      return `<tr class="${selected ? 'ledger-account-selected' : ''}">
+        <td><button class="ledger-account-choice" type="button" data-account-id="${ui.escape(row.id)}" aria-pressed="${selected}">
+          <strong>${ui.escape(row.name)}</strong>${row.urdu ? `<span class="urdu" lang="ur" dir="rtl">${ui.escape(row.urdu)}</span>` : ''}
+          <small>${ui.escape(row.groupLabel)}</small>
+        </button></td>
+        <td class="ledger-account-code">${ui.escape(row.code || '—')}</td>
+        <td class="sp-number ledger-account-balance">${ui.escape(balanceText)}</td>
+      </tr>`;
+    }).join('') || '<tr><td class="sp-empty-row muted" colspan="3">No accounts match your search.</td></tr>';
   };
-  picker.addEventListener('change', initializeStartDate);
+  const selectAccount = accountId => {
+    selectedAccountId = accountId;
+    search.setCustomValidity('');
+    accountResults.querySelectorAll('[data-account-id]').forEach(button => {
+      const selected = button.dataset.accountId === selectedAccountId;
+      button.setAttribute('aria-pressed', String(selected));
+      button.closest('tr').classList.toggle('ledger-account-selected', selected);
+    });
+    initializeStartDate();
+  };
+  accountResults.addEventListener('click', event => {
+    const button = event.target.closest('[data-account-id]');
+    if (button) selectAccount(button.dataset.accountId);
+  });
   selectionForm.addEventListener('keydown', event => {
     if (event.key !== 'Enter' || event.isComposing || event.shiftKey) return;
-    if (event.target === picker && picker.value) {
+    if (event.target.matches('[data-account-id]')) {
       event.preventDefault();
+      selectAccount(event.target.dataset.accountId);
       initializeStartDate();
       focusAndSelect(from);
     } else if (event.target === from) {
@@ -235,8 +280,14 @@ export function renderPartyLedger(ui) {
   });
   selectionForm.addEventListener('submit', event => {
     event.preventDefault();
+    search.setCustomValidity('');
     from.setCustomValidity('');
     to.setCustomValidity('');
+    if (!selectedAccountId) {
+      search.setCustomValidity('Choose a party or account from the results.');
+      search.reportValidity();
+      return;
+    }
     const start = parseDateInput(from.value.trim());
     const end = parseDateInput(to.value.trim());
     if (from.value.trim() && !start) from.setCustomValidity('Enter a valid start date as DD-MM-YYYY.');
@@ -250,21 +301,24 @@ export function renderPartyLedger(ui) {
       return;
     }
     if (!selectionForm.reportValidity()) return;
-    if (!picker.value) return;
     ui.go(route, {
-      id: picker.value,
+      id: selectedAccountId,
       search: search.value,
       ...(start && end ? { from: start, to: end } : {}),
     });
   });
-  search.addEventListener('input', updateOptions);
+  search.addEventListener('input', () => {
+    selectedAccountId = '';
+    search.setCustomValidity('');
+    updateAccountResults();
+  });
   search.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !picker.disabled) {
+    if (event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();
-      picker.focus();
+      accountResults.querySelector('[data-account-id]')?.focus();
     }
   });
-  updateOptions();
+  updateAccountResults();
   ui.setActions({ refresh: ui.refresh, search: () => search.focus() });
   return page;
 }
