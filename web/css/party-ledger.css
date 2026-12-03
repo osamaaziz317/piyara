@@ -14,6 +14,9 @@
   margin-inline: auto;
 }
 
+.ledger-period-filter { width: 100%; max-width: 816px; margin: 10px auto 14px; }
+.ledger-period-filter .field { min-width: min(100%, 190px); }
+
 .party-ledger-preview { overflow-x: auto; min-width: 0; }
 
 .party-ledger-sheet {

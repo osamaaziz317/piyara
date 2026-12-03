@@ -807,8 +807,14 @@ export const demo = {
     return clone(snapshot);
   },
 
-  ledger(accountId) {
+  ledger(accountId, period) {
     const current = access('accounting');
+    if (period) {
+      const from = dateValue(period.from);
+      const to = dateValue(period.to);
+      if (from > to) throw new Error('Start date must be on or before end date.');
+      return clone(ledgerTotals(bookFor(current.entry), accountId, { from, to }, { detailed: true }));
+    }
     return clone(ledgerTotals(bookFor(current.entry), accountId, undefined, { detailed: true }));
   },
 

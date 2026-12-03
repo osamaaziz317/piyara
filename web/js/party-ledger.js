@@ -7,6 +7,15 @@ const amount = new Intl.NumberFormat('en-PK', { maximumFractionDigits: 4 });
 const reportMonth = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' });
 const dateText = value => `${value.slice(8, 10)}-${reportMonth.format(new Date(`${value}T00:00:00Z`)).toUpperCase()}-${value.slice(2, 4)}`;
 const shortDate = value => `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(2, 4)}`;
+const formatDateInput = value => value ? `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(0, 4)}` : '';
+function parseDateInput(value) {
+  const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(value);
+  if (!match) return '';
+  const [, day, month, year] = match;
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+  if (date.getUTCFullYear() !== Number(year) || date.getUTCMonth() !== Number(month) - 1 || date.getUTCDate() !== Number(day)) return '';
+  return `${year}-${month}-${day}`;
+}
 const balanceSide = value => value > 0 ? 'Dr' : value < 0 ? 'Cr' : 'NIL';
 const balanceAmount = value => value ? amount.format(Math.abs(value)) : '';
 
@@ -141,7 +150,8 @@ export function renderPartyLedger(ui) {
       ${canPrint ? `<button class="btn btn-secondary" type="button" data-ledger-print>${ui.icon('printer')} Print</button>` : ''}
     </div><div class="party-ledger-preview"></div>`;
     const preview = page.querySelector('.party-ledger-preview');
-    const data = ui.demo.ledger(id);
+    const data = ui.demo.ledger(id, ui.params?.from && ui.params?.to
+      ? { from: ui.params.from, to: ui.params.to } : undefined);
     const render = () => { preview.innerHTML = ledgerSheets(ui, data); };
     render();
     const fontLoading = document.fonts.status === 'loading';
@@ -155,7 +165,10 @@ export function renderPartyLedger(ui) {
         heading.focus({ preventScroll: true });
       }
     });
-    const back = () => ui.go(route, { search: ui.params?.search ?? '' });
+    const back = () => ui.go(route, {
+      search: ui.params?.search ?? '',
+      ...(ui.params?.from && ui.params?.to ? { from: ui.params.from, to: ui.params.to } : {}),
+    });
     const print = async () => {
       await fonts;
       if (!page.closest('[hidden]') && page.isConnected && ui.demo.can('accounting', 'print')) printRecord(preview.innerHTML);
@@ -169,13 +182,29 @@ export function renderPartyLedger(ui) {
     return page;
   }
 
-  page.innerHTML = `<div class="card sp-account-picker">
-    <label class="field"><span>ACCOUNT</span><select name="account"></select></label>
+  page.innerHTML = `<form class="card sp-account-picker ledger-period-filter" data-ledger-select>
+    <label class="field"><span>ACCOUNT</span><select name="account" required></select></label>
     <label class="field sp-inline-field"><span>Find an account</span><input name="account-search" type="search" placeholder="Name or account code"></label>
-  </div>`;
+    <label class="field"><span>Start date (DD-MM-YYYY)</span><input name="from" type="text" inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off"></label>
+    <label class="field"><span>End date (DD-MM-YYYY)</span><input name="to" type="text" inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off"></label>
+    <button class="btn btn-primary" type="submit">View ledger</button>
+  </form>`;
+  const selectionForm = page.querySelector('[data-ledger-select]');
   const picker = page.querySelector('select');
   const search = page.querySelector('[name="account-search"]');
+  const from = page.querySelector('[name="from"]');
+  const to = page.querySelector('[name="to"]');
   search.value = ui.params?.search ?? '';
+  from.value = formatDateInput(ui.params?.from ?? '');
+  to.value = formatDateInput(ui.params?.to ?? ui.today());
+  const initializeStartDate = () => {
+    if (!picker.value || from.value) return;
+    from.value = formatDateInput(ui.demo.ledger(picker.value).from);
+  };
+  const focusAndSelect = input => {
+    input.focus();
+    input.select();
+  };
   const updateOptions = () => {
     const query = search.value.trim().toLowerCase();
     const matches = groups.map(([label, choices]) => {
@@ -185,8 +214,47 @@ export function renderPartyLedger(ui) {
     picker.innerHTML = `<option value="" selected disabled>${matches ? 'Select an account' : 'No accounts match'}</option>${matches}`;
     picker.disabled = !matches;
   };
-  picker.addEventListener('change', () => {
-    if (picker.value) ui.go(route, { id: picker.value, search: search.value });
+  picker.addEventListener('change', initializeStartDate);
+  selectionForm.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing || event.shiftKey) return;
+    if (event.target === picker && picker.value) {
+      event.preventDefault();
+      initializeStartDate();
+      focusAndSelect(from);
+    } else if (event.target === from) {
+      event.preventDefault();
+      focusAndSelect(to);
+    } else if (event.target === to) {
+      event.preventDefault();
+      selectionForm.querySelector('[type="submit"]').focus();
+    }
+  });
+  selectionForm.addEventListener('focusin', event => {
+    if (event.target === from || event.target === to) event.target.select();
+  });
+  selectionForm.addEventListener('submit', event => {
+    event.preventDefault();
+    from.setCustomValidity('');
+    to.setCustomValidity('');
+    const start = parseDateInput(from.value.trim());
+    const end = parseDateInput(to.value.trim());
+    if (from.value.trim() && !start) from.setCustomValidity('Enter a valid start date as DD-MM-YYYY.');
+    if (to.value.trim() && !end) to.setCustomValidity('Enter a valid end date as DD-MM-YYYY.');
+    if (!from.value.trim() && to.value.trim()) from.setCustomValidity('Enter a start date when using an end date.');
+    if (from.value.trim() && !to.value.trim()) to.setCustomValidity('Enter an end date when using a start date.');
+    if (start && end && start > end) to.setCustomValidity('End date must be on or after start date.');
+    const invalid = [from, to].find(input => !input.checkValidity());
+    if (invalid) {
+      invalid.reportValidity();
+      return;
+    }
+    if (!selectionForm.reportValidity()) return;
+    if (!picker.value) return;
+    ui.go(route, {
+      id: picker.value,
+      search: search.value,
+      ...(start && end ? { from: start, to: end } : {}),
+    });
   });
   search.addEventListener('input', updateOptions);
   search.addEventListener('keydown', event => {
