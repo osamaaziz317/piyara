@@ -17,7 +17,7 @@ function parseDateInput(value) {
   return `${year}-${month}-${day}`;
 }
 const balanceSide = value => value > 0 ? 'Dr' : value < 0 ? 'Cr' : 'NIL';
-const balanceAmount = value => value ? amount.format(Math.abs(value)) : '';
+const balanceAmount = value => value ? `${value < 0 ? '-' : ''}${amount.format(Math.abs(value))}` : '';
 
 const columnGroups = `<colgroup>
   <col class="ledger-col-balance"><col class="ledger-col-side"><col span="2" class="ledger-col-amount">
@@ -52,8 +52,9 @@ function transactionRow(ui, row) {
 }
 
 function openingRow(value) {
+  const openingAmount = balanceAmount(value);
   return `<tr class="ledger-opening">
-    <td class="ledger-balance">${balanceAmount(value)}</td><td class="ledger-side">${balanceSide(value)}</td>
+    <td class="ledger-balance">${openingAmount}</td><td class="ledger-side">${balanceSide(value)}</td>
     <th scope="row" lang="ur" dir="rtl">سابقہ بیلنس</th>
     <td class="ledger-opening-divider"></td><td class="ledger-opening-divider"></td><td colspan="3"></td>
   </tr>`;

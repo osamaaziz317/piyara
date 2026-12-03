@@ -115,7 +115,7 @@
 .ledger-number { color: var(--ledger-blue); }
 .ledger-date { white-space: nowrap; }
 .ledger-table tbody .ledger-opening { height: 24px; }
-.ledger-table .ledger-opening .ledger-balance { color: var(--ledger-red); font: 400 11px/1.35 "Courier New", monospace; padding-right: 1px; }
+.ledger-table .ledger-opening .ledger-balance { color: var(--ledger-red); font: 700 11px/1.35 "Courier New", monospace; padding-right: 1px; }
 .ledger-table .ledger-opening .ledger-side { border-top: 0; }
 .ledger-table .ledger-opening td[colspan] { border: 0; }
 .ledger-table .ledger-opening :is(th, .ledger-opening-divider) { border: 0; border-right: 1px solid #777; }

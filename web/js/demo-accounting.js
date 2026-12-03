@@ -587,10 +587,9 @@ export function ledgerTotals(book, accountId, period, { detailed = false } = {})
   const account = book.accounts.get(accountId);
   if (!account) throw new Error('Select an account to view its ledger.');
   const entries = book.ledgerEntries.get(accountId) || [];
-  const firstActivity = detailed && !period ? entries.findIndex(({ doc }) => doc.kind !== 'opening') : -1;
-  const beforePeriod = ({ doc }, index) => !doc.date || (period
-    ? period.from && doc.date < period.from
-    : firstActivity === -1 || index < firstActivity);
+  const beforePeriod = ({ doc }) => !doc.date
+    || (detailed && doc.kind === 'opening' && (!period?.to || doc.date <= period.to))
+    || (period ? Boolean(period.from && doc.date < period.from) : false);
   const openingBalance = period || detailed
     ? entries.reduce((sum, row, index) => beforePeriod(row, index) ? sum + row.debit - row.credit : sum, 0)
     : book.openings.get(accountId) || 0;
