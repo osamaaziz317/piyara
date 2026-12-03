@@ -40,7 +40,7 @@ Choose **BIFMA Traders** to explore a plastic wholesaler or **Karachi Tyre Whole
 1. In **Coding → Party accounts**, search for `احمد` or `Ahmad` to see the bilingual account. Open **Items** to check stock balances.
 2. In **Inventory → Sale credit**, press Enter on **Start invoice**, then Enter to open the party picker. Search, choose a party with Enter, then Enter on the item selector. Enter quantity and rate and use F6 to save. Open **Saved records** to browse invoices and use F7 to print the selected document.
 3. Create a **Cash Receipt Voucher** for a portion of the invoice. Enter its invoice number in the line’s **Reference number** to allocate the receipt to it. Add more receipts with **Add line**, review the voucher total, and use F6 to save. Check the remaining balance in **Late Payments**.
-4. Open **Reports → Cash statement** to see receipts and payments by date and party. Filter by date, cash or bank account, or search for a party or voucher. Open **Accounting → Trial balance** to compare debit and credit totals and **Setup → Security & activity** to review the changes.
+4. Open **Reports → Cash statement**, choose a cash or bank account if needed, and enter both dates. The cash book opens with receipts, payments and the balances carried forward by date. Open **Accounting → Trial balance** to compare debit and credit totals and **Setup → Security & activity** to review the changes.
 5. In **Cash payment voucher**, choose a salesman from **Paid to** by name or SM code. Open **Coding → Salesmen** and view the salesman to see the total paid, payment dates and linked vouchers. **Record payment** opens a voucher with that salesman already selected.
 
 ## Print reports

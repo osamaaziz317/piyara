@@ -1,10 +1,10 @@
 import { printRecord } from './entry-ui.js';
 import { reportGroups } from './guides.js';
 import { kindLabels, label, reportTables } from './report-tables.js';
+import { renderCashStatement } from './cash-statement.js';
 
 const filtersByReport = {
   'voucher-printing': ['from', 'to', 'kind', 'voucher'],
-  'cash-statement': ['from', 'to', 'account', 'search'],
   'cash-recovery': ['from', 'to', 'account', 'party'],
   'account-ledger': ['account', 'from', 'to'],
   'trial-balance': ['asOf'],
@@ -22,7 +22,6 @@ const filterLabels = {
   account: ['Account', 'کھاتہ'], party: ['Party', 'پارٹی'], warehouse: ['Warehouse', 'گودام'],
   item: ['Item', 'آئٹم'], stock: ['Stock type', 'اسٹاک کی قسم'], group: ['Account group', 'کھاتہ گروپ'],
   year: ['Financial year', 'مالی سال'], kind: ['Document type', 'دستاویز کی قسم'], voucher: ['Voucher', 'واؤچر'],
-  search: ['Find a party or voucher', 'پارٹی یا واؤچر تلاش کریں'],
 };
 
 const allOptions = {
@@ -36,7 +35,7 @@ const kindsByReport = {
   'purchase-details': ['purchase', 'purchase-return'], 'sale-details': ['sale', 'counter', 'sale-return'],
 };
 
-const wideReports = new Set(['voucher-printing', 'cash-statement', 'cash-recovery', 'item-ledger', 'purchase-details', 'sale-details']);
+const wideReports = new Set(['voucher-printing', 'cash-recovery', 'item-ledger', 'purchase-details', 'sale-details']);
 const periodFilters = ['from', 'to', 'asOf'];
 const reportDate = ['Report date', 'رپورٹ کی تاریخ'];
 const stockChoices = [{ id: 'good', name: 'Usable stock', urdu: 'قابل استعمال اسٹاک' }, { id: 'damaged', name: 'Damaged stock', urdu: 'خراب اسٹاک' }];
@@ -53,7 +52,7 @@ function field(ui, key) {
   const title = label(ui, filterLabels[key]);
   const name = key === 'asOf' ? 'to' : key;
   const control = periodFilters.includes(key) ? `<input name="${name}" type="date" ${key === 'asOf' ? 'required' : ''}>`
-    : key === 'search' ? `<input name="${name}" type="search" dir="auto" autocomplete="off">` : `<select name="${name}"></select>`;
+    : `<select name="${name}"></select>`;
   return `<label class="field report-filter"><span>${title}</span>${control}</label>`;
 }
 
@@ -166,17 +165,17 @@ function workspace(ui, host, entry, state) {
     printRecord(preview.firstElementChild.outerHTML);
   };
   host.querySelector('.report-filters').addEventListener('change', () => update());
-  controls.search?.addEventListener('input', () => update());
   print?.addEventListener('click', printSheet);
-  ui.setActions({ refresh: () => update(), search: () => (controls.search || Object.values(controls)[0])?.focus(), ...(print ? { print: printSheet } : {}) });
+  ui.setActions({ refresh: () => update(), search: () => Object.values(controls)[0]?.focus(), ...(print ? { print: printSheet } : {}) });
   update({ ...read(), ...defaults });
   return { refresh: () => update() };
 }
 
 export function renderReports(route, ui) {
+  if (route === 'reports.cash-statement' || (route === 'reports.financial' && ui.params?.id === 'cash-statement')) return renderCashStatement(ui);
   const category = route === 'reports.inventory' ? 'inventory' : 'financial';
   const group = reportGroups[category];
-  const active = route === 'reports.cash-statement' ? 'cash-statement' : ui.params?.id || group.entries[0][0];
+  const active = ui.params?.id || group.entries[0][0];
   const page = document.createElement('section');
   page.className = 'page secondary-page report-workspace';
   page.innerHTML = `
@@ -205,7 +204,7 @@ export function renderReports(route, ui) {
     const report = event.target.closest('[data-report]');
     const document = event.target.closest('[data-report-document]');
     if (tab && tab.dataset.reportGroup !== category) ui.go(`reports.${tab.dataset.reportGroup}`);
-    if (report?.dataset.report === 'cash-statement' && route !== 'reports.cash-statement') ui.go('reports.cash-statement');
+    if (report?.dataset.report === 'cash-statement') ui.go('reports.cash-statement', {});
     else if (report) select(report.dataset.report);
     if (document) ui.go(`${document.dataset.reportSection}.${document.dataset.reportKind}`, { id: document.dataset.reportDocument, fresh: true });
   });

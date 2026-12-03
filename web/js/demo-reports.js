@@ -1,4 +1,4 @@
-import { cashVoucherRows, inventoryReportRows, itemMovementTotals, ledgerTotals, profitTotals, salesmanAccount, trialTotals, voucherLines } from './demo-accounting.js';
+import { cashStatementTotals, cashVoucherRows, inventoryReportRows, itemMovementTotals, ledgerTotals, profitTotals, trialTotals, voucherLines } from './demo-accounting.js';
 
 const option = ({ id, name, urdu, code }) => ({ id, name, urdu, code });
 const choices = rows => [...rows].map(option).sort((a, b) => (a.code || a.name).localeCompare(b.code || b.name, undefined, { numeric: true }));
@@ -11,16 +11,14 @@ const groupTranslations = {
   'General Accounts': 'عمومی کھاتے', 'Salesman Payments': 'سیلز مین کی ادائیگیاں',
 };
 
-function cashReport(book, state, id, filters) {
+function cashRecovery(book, state, filters) {
   const accounts = choices([...state.masters.cash, ...state.masters.banks]);
-  const payees = id === 'cash-statement' ? state.masters.salesmen.map(salesmanAccount) : [];
-  const parties = choices([...state.masters.parties, ...payees]);
+  const parties = choices(state.masters.parties);
   const account = selected(accounts, filters.account);
   const party = selected(parties, filters.party);
   const query = String(filters.search ?? '').trim().normalize('NFC').toLowerCase().split(/\s+/).filter(Boolean);
   const rows = cashVoucherRows(book, state.masters.methods).filter(row => {
-    if ((id === 'cash-recovery' && row.kind !== 'receipt') || !inPeriod(row.date, filters)
-      || (account && row.accountId !== account) || (party && row.partyId !== party)) return false;
+    if (row.kind !== 'receipt' || !inPeriod(row.date, filters) || (account && row.accountId !== account) || (party && row.partyId !== party)) return false;
     const text = [row.party, row.partyUr, row.partyCode, row.number, row.reference, row.narration].join(' ').normalize('NFC').toLowerCase();
     return query.every(word => text.includes(word));
   });
@@ -93,9 +91,15 @@ function tradeReport(book, state, id, filters) {
 
 export function buildReportData(book, state, id, filters) {
   switch (id) {
-    case 'cash-statement':
+    case 'cash-statement': {
+      const accounts = choices([...state.masters.cash, ...state.masters.banks]);
+      const account = selected(accounts, filters.account);
+      if (filters.account && !account) throw new Error('Select a cash or bank account.');
+      const days = filters.from && filters.to ? cashStatementTotals(book, state.masters.methods, { ...filters, account }) : [];
+      return { days, account: accounts.find(row => row.id === account), options: { account: accounts } };
+    }
     case 'cash-recovery':
-      return cashReport(book, state, id, filters);
+      return cashRecovery(book, state, filters);
     case 'voucher-printing':
       return financialVouchers(book, state, filters);
     case 'account-ledger': {

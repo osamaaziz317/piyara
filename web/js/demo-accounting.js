@@ -434,6 +434,51 @@ export function cashVoucherRows(book, methods, partyId) {
   });
 }
 
+export function cashStatementTotals(book, methods, { account, from, to }) {
+  const vouchers = cashVoucherRows(book, methods).map(row => ({ ...row, received: row.kind === 'receipt' }));
+  const settlements = book.posted.flatMap(doc => {
+    if (!doc.paid || DOCUMENT_TYPES[doc.kind].section !== 'inventory') return [];
+    const cash = doc.entries.find(entry => entry.accountId === doc.cashId);
+    if (!cash) return [];
+    const controlAccount = ['sale', 'counter'].includes(doc.kind) ? 'SALE A/C'
+      : doc.kind === 'purchase' ? 'PURCHASE A/C' : '';
+    return [{
+      id: doc.id, date: doc.date, kind: doc.kind, number: doc.number, accountId: doc.cashId,
+      party: controlAccount || doc.party, partyUr: controlAccount ? '' : doc.partyUr,
+      reference: doc.reference, narration: doc.narration,
+      amount: toMajor(cash.debit || cash.credit), received: cash.debit > 0,
+    }];
+  });
+  const rows = [...vouchers, ...settlements].filter(row => (!account || row.accountId === account) && row.date <= to)
+    .sort((a, b) => a.date.localeCompare(b.date) || book.documentsById.get(a.id).order - book.documentsById.get(b.id).order);
+  const days = [];
+  let running = 0;
+  let day;
+  for (const row of rows) {
+    const value = toMinor(row.amount);
+    // Net receipts and payments before From date build the opening balance.
+    if (row.date >= from) {
+      if (day?.date !== row.date) {
+        day = { date: row.date, opening: running, receipts: [], payments: [], received: 0, paid: 0, closing: running };
+        days.push(day);
+      }
+      if (row.received) {
+        day.receipts.push(row);
+        day.received += value;
+      } else {
+        day.payments.push(row);
+        day.paid += value;
+      }
+    }
+    running += row.received ? value : -value;
+    if (day) day.closing = running;
+  }
+  if (!days.length) days.push({ date: from, endDate: to, opening: running, receipts: [], payments: [], received: 0, paid: 0, closing: running });
+  return days.map(day => ({
+    ...day, opening: toMajor(day.opening), received: toMajor(day.received), paid: toMajor(day.paid), closing: toMajor(day.closing),
+  }));
+}
+
 export function salesmanPaymentHistory(book, methods, id) {
   const rows = cashVoucherRows(book, methods, salesmanAccountId(id));
   const totalPaid = toMajor(rows.reduce((sum, row) => sum + toMinor(row.amount), 0));

@@ -73,8 +73,8 @@ export const guides = [
 export const faq = [
   {
     question: 'Where can I check daily entries, Jama and Baki?',
-    answer: 'Open Reports → Cash statement to see the Roznamcha. The report shows who paid you (Jama), who you paid, and the totals for the selected dates. The party ledger and Late payments workspace show the remaining Baki.',
-    urdu: 'ڈیش بورڈ پر روزنامچے کے تازہ اندراجات دیکھیں۔ جمع رقم کے لیے وصولی کا واؤچر استعمال کریں۔ باقی رقم پارٹی لیجر اور تاخیر والی ادائیگیوں میں نظر آتی ہے۔',
+    answer: 'Open Reports → Cash statement, choose a cash or bank account if needed, and enter both dates. The cash book shows receipts on the right, payments on the left, and the opening and closing balances for each day shown.',
+    urdu: 'رپورٹس میں نقد روزنامچہ کھولیں، ضرورت ہو تو کھاتہ منتخب کریں اور دونوں تاریخیں درج کریں۔ رپورٹ میں وصولیاں دائیں، ادائیگیاں بائیں اور ہر دکھائے گئے دن کا سابقہ اور آخری بقایا شامل ہے۔',
   },
   {
     question: 'Can I look up a party or item by its Urdu name?',

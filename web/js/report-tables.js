@@ -61,31 +61,20 @@ function summary(ui, values) {
   return `<dl class="report-summary">${values.map(([title, value]) => `<div><dt>${label(ui, title)}</dt><dd>${value}</dd></div>`).join('')}</dl>`;
 }
 
-function cashTable(ui, { rows }, recovery) {
-  const receipts = rows.filter(row => row.kind === 'receipt');
-  const receiptsTotal = sum(receipts, 'amount');
-  const paymentsTotal = sum(rows.filter(row => row.kind === 'payment'), 'amount');
+function cashRecoveryTable(ui, { rows }) {
   const cash = ['Cash or bank account', 'نقد یا بینک کھاتہ'];
-  const columns = [date, voucher, [recovery ? 'Received from' : 'Received from / Paid to', recovery ? 'وصولی کس سے' : 'وصولی کس سے / ادائیگی کس کو'], cash, description, received];
-  const visible = rows.map(row => [ui.date(row.date), documentNumber(ui, row, 'financial'), label(ui, [row.party, row.partyUr]) +
-    (row.salesmanId ? `<small class="report-cell-note report-method">${label(ui, ['Salesman', 'سیلز مین'])}</small>` : ''),
+  const columns = [date, voucher, ['Received from', 'وصولی کس سے'], cash, description, received];
+  const visible = rows.map(row => [ui.date(row.date), documentNumber(ui, row, 'financial'), label(ui, [row.party, row.partyUr]),
     label(ui, [row.account, row.accountUr]) + (row.method ? `<small class="report-cell-note report-method">${label(ui, [row.method, row.methodUr])}</small>` : ''), detail(ui, row),
-    row.kind === 'receipt' ? money(ui, row.amount) : '', ...(recovery ? [] : [row.kind === 'payment' ? money(ui, row.amount) : ''])]);
-  if (recovery) {
-    const accounts = new Map();
-    for (const row of receipts) {
-      if (!accounts.has(row.accountId)) accounts.set(row.accountId, { name: row.account, urdu: row.accountUr, receipts: [] });
-      accounts.get(row.accountId).receipts.push(row);
-    }
-    return summary(ui, [[['Total received', 'کل وصولی'], money(ui, receiptsTotal)]]) + table(ui, [cash, ['Receipt entries', 'وصولی کے اندراجات', true], received],
-      [...accounts.values()].map(row => [entity(ui, row), String(row.receipts.length), money(ui, sum(row.receipts, 'amount'))])) +
-      `<h3 class="report-table-title">${label(ui, ['Receipt details', 'وصولی کی تفصیل'])}</h3>` + table(ui, columns, visible);
+    money(ui, row.amount)]);
+  const accounts = new Map();
+  for (const row of rows) {
+    if (!accounts.has(row.accountId)) accounts.set(row.accountId, { name: row.account, urdu: row.accountUr, receipts: [] });
+    accounts.get(row.accountId).receipts.push(row);
   }
-  return `<div data-cash-totals>${summary(ui, [
-    [['Total received', 'کل وصولی'], money(ui, receiptsTotal)], [['Total paid', 'کل ادائیگی'], money(ui, paymentsTotal)],
-    [['Net voucher movement', 'وصولی اور ادائیگی کا فرق'], money(ui, receiptsTotal - paymentsTotal)],
-  ])}</div>` + table(ui, [...columns, ['Paid', 'ادائیگی', true]], visible,
-    [label(ui, total), '', '', '', '', money(ui, receiptsTotal), money(ui, paymentsTotal)]);
+  return summary(ui, [[['Total received', 'کل وصولی'], money(ui, sum(rows, 'amount'))]]) + table(ui, [cash, ['Receipt entries', 'وصولی کے اندراجات', true], received],
+    [...accounts.values()].map(row => [entity(ui, row), String(row.receipts.length), money(ui, sum(row.receipts, 'amount'))])) +
+    `<h3 class="report-table-title">${label(ui, ['Receipt details', 'وصولی کی تفصیل'])}</h3>` + table(ui, columns, visible);
 }
 
 function voucherTable(ui, { rows, selected }) {
@@ -177,8 +166,7 @@ function tradeTable(ui, { rows }, purchase) {
 
 export const reportTables = {
   'voucher-printing': voucherTable,
-  'cash-statement': (ui, data) => cashTable(ui, data, false),
-  'cash-recovery': (ui, data) => cashTable(ui, data, true),
+  'cash-recovery': cashRecoveryTable,
   'account-ledger': ledgerTable,
   'trial-balance': (ui, data) => trialTable(ui, data, false),
   'sub-trial-balance': (ui, data) => trialTable(ui, data, true),

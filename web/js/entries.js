@@ -905,7 +905,7 @@ function renderDocument(section, kind, ui) {
   }
   page.addEventListener("click", event => {
     if (event.target.closest('[data-action="browse"]')) browse();
-    if (event.target.closest('[data-action="cash-statement"]')) ui.go("reports.cash-statement");
+    if (event.target.closest('[data-action="cash-statement"]')) ui.go("reports.cash-statement", {});
   });
   ui.setActions(actions);
   renderEditor(null, ui.params?.payeeId);
