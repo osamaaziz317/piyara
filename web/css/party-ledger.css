@@ -1,0 +1,144 @@
+@font-face {
+  font-family: "Ledger Nastaliq";
+  src: url("../assets/NotoNastaliqUrdu.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+.ledger-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  max-width: 816px;
+  margin-inline: auto;
+}
+
+.party-ledger-preview { overflow-x: auto; min-width: 0; }
+
+.party-ledger-sheet {
+  --ledger-blue: #090578;
+  --ledger-balance: #0907b0;
+  --ledger-red: #8b3137;
+  --ledger-rule: #262626;
+  box-sizing: border-box;
+  direction: ltr;
+  width: 816px;
+  min-height: 1056px;
+  margin-inline: auto;
+  padding: 0 36px 74px 42px;
+  background: #fff;
+  color: #101010;
+  font: 10.5px/1.2 Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.party-ledger-sheet + .party-ledger-sheet { margin-top: 18px; }
+.party-ledger-sheet [lang="ur"] { font-family: "Ledger Nastaliq", var(--urdu); }
+.ledger-measure { position: fixed; inset: 0 auto auto 0; visibility: hidden; pointer-events: none; }
+
+.ledger-brand { height: 63px; display: grid; justify-items: center; align-items: start; padding-top: 18px; }
+.ledger-brand > * {
+  border-bottom: 1px solid #c4c4c4;
+  font: 900 42px/.84 "Courier New", monospace;
+  letter-spacing: -3px;
+  padding: 0 3px 0 0;
+}
+
+.ledger-dates {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 43px;
+  padding-right: 20px;
+  font: 11px/1.2 "Courier New", monospace;
+}
+
+.ledger-date-range { margin-top: 11px; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+.ledger-page-info { margin-top: 5px; color: #555; text-align: center; }
+.ledger-page-info p + p { margin-top: 10px; }
+
+.ledger-identity {
+  display: grid;
+  grid-template-columns: minmax(0, 42%) minmax(0, 1fr);
+  align-items: end;
+  min-height: 56px;
+  padding: 0 92px 1px 12px;
+}
+
+.ledger-identity strong { color: var(--ledger-blue); text-decoration: underline; text-underline-offset: 4px; }
+.ledger-identity span { color: #111; font-size: 15px; line-height: 1.7; }
+.ledger-repeated-label { visibility: hidden; }
+.ledger-account p { display: flex; align-items: center; gap: 12px; min-height: 24px; }
+.ledger-account strong { font: italic 700 14px/1.35 "Courier New", monospace; overflow-wrap: anywhere; }
+.ledger-account .ledger-phones { flex-wrap: wrap; gap: 3px 23px; align-items: end; }
+.ledger-name { display: flex; align-items: center; justify-content: flex-end; gap: 14px; padding: 0 0 5px 10px; min-height: 55px; }
+.ledger-name strong { font-size: 22px; line-height: 1.75; text-align: right; overflow-wrap: anywhere; }
+.ledger-name span { flex: none; }
+
+.ledger-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.ledger-col-balance { width: 14%; }
+.ledger-col-side { width: 5%; }
+.ledger-col-amount { width: 11.5%; }
+.ledger-col-detail { width: 40.5%; }
+.ledger-col-date { width: 7.3%; }
+.ledger-col-type { width: 3.3%; }
+.ledger-col-number { width: 6.9%; }
+.ledger-table thead tr:first-child { height: 50px; }
+.ledger-table thead tr:last-child { height: 48px; }
+.ledger-table thead :is(th, td) { border-right: 1px solid #777; text-align: center; vertical-align: top; font-weight: 600; }
+.ledger-table thead th { font-size: 24px; line-height: 1.8; }
+.ledger-table thead tr:first-child th:not([rowspan]) { border-bottom: 1px solid #777; }
+.ledger-table thead th:last-child, .ledger-table thead th:nth-last-child(2) { border-right: 0; }
+.ledger-table thead .ledger-side-heading { font-size: 17px; line-height: 1.75; }
+.ledger-table thead .ledger-detail-heading { text-align: right; padding-right: 23px; }
+.ledger-table thead .ledger-rupees td { font-size: 18px; line-height: 1.8; }
+
+.ledger-table tbody tr { height: 30px; }
+.ledger-table tbody :is(td, th) {
+  border: 1px solid var(--ledger-rule);
+  padding: 2px 2px 3px;
+  text-align: center;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.ledger-table tbody .ledger-balance { padding-right: 11px; color: var(--ledger-balance); font-size: 11px; font-weight: 800; text-align: right; }
+.ledger-side { font: 700 11px/1.2 "Courier New", monospace; }
+.ledger-movement { color: var(--ledger-red); }
+.ledger-table tbody .ledger-description { text-align: right; padding-right: 2px; font-size: 9.5px; white-space: pre-wrap; }
+.ledger-table tbody .ledger-type { padding-inline: 0; font-size: 9.5px; white-space: nowrap; }
+.ledger-number { color: var(--ledger-blue); }
+.ledger-date { white-space: nowrap; }
+.ledger-table tbody .ledger-opening { height: 24px; }
+.ledger-table .ledger-opening .ledger-balance { color: var(--ledger-red); font: 400 11px/1.35 "Courier New", monospace; padding-right: 1px; }
+.ledger-table .ledger-opening .ledger-side { border-top: 0; }
+.ledger-table .ledger-opening td[colspan] { border: 0; }
+.ledger-table .ledger-opening :is(th, .ledger-opening-divider) { border: 0; border-right: 1px solid #777; }
+.ledger-table .ledger-opening th { padding: 0 4px 0 0; font-size: 15px; line-height: 1.45; font-weight: 400; text-align: right; }
+
+.ledger-footer { width: 26.4%; margin-left: 17.3%; padding-top: 4px; text-align: center; }
+.ledger-totals {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-block: 1px solid #777;
+  padding: 2px 3px;
+  font: 700 13px/1.2 "Courier New", monospace;
+}
+
+.ledger-closing { display: grid; grid-template-columns: 32px minmax(0, 1fr) 18px; align-items: center; gap: 4px; margin-top: 4px; }
+.ledger-closing span { font-size: 14px; line-height: 1.4; }
+.ledger-closing strong { min-height: 20px; padding: 1px 2px; border-block: 2px solid #111; color: var(--ledger-balance); font: 700 13px/1.2 "Courier New", monospace; }
+.ledger-closing-side { margin-top: 5px; font: italic 700 14px/1.2 "Courier New", monospace; }
+
+@page party-ledger { size: letter; margin: 0; }
+
+@media print {
+  .party-ledger-view { display: block; }
+  .party-ledger-preview { overflow: visible; }
+  .party-ledger-sheet { page: party-ledger; margin-inline: 0; break-after: page; print-color-adjust: exact; }
+  .party-ledger-sheet + .party-ledger-sheet { margin-top: 0; }
+  .party-ledger-sheet:last-child { break-after: auto; }
+  .ledger-table tbody tr { break-inside: avoid; }
+}

@@ -180,7 +180,7 @@ export function replay(state) {
     return stock.get(key).lots;
   }
 
-  function post(doc, rows) {
+  function post(doc, rows, voucherDetails) {
     const totals = new Map();
     for (const [id, value] of rows) {
       if (value === 0) continue;
@@ -199,7 +199,7 @@ export function replay(state) {
       balances.set(entry.accountId, (balances.get(entry.accountId) || 0) + movement);
       if (doc.kind === 'opening') openings.set(entry.accountId, (openings.get(entry.accountId) || 0) + movement);
       if (!ledgerEntries.has(entry.accountId)) ledgerEntries.set(entry.accountId, []);
-      ledgerEntries.get(entry.accountId).push({ doc, ...entry });
+      ledgerEntries.get(entry.accountId).push({ doc, ...entry, voucherDetails });
     }
     return entries;
   }
@@ -229,6 +229,7 @@ export function replay(state) {
     if (!definition) throw new Error(`Unknown document type in ${data.number}.`);
     const doc = { ...data, title: definition.name, balance: 0, movements: [], total: 0, paid: 0 };
     const entries = [];
+    const voucherDetails = doc.voucherLines ? [] : null;
     const party = accounts.get(doc.partyId);
     const group = party?.accountType;
     const partyAccount = doc.partyId || '@walk-in';
@@ -313,6 +314,7 @@ export function replay(state) {
     } else {
       let total = 0;
       const lines = voucherLines(doc).map((line) => {
+        const start = entries.length;
         const openingStock = doc.kind === 'opening' && norm(line.openingKind) === 'inventory';
         const amount = toMinor(voucherLineTotal(doc.kind, line, precision));
         let value = amount;
@@ -347,6 +349,7 @@ export function replay(state) {
           }
         }
         if (!Number.isSafeInteger(value)) throw new Error('A voucher line amount is too large.');
+        voucherDetails?.push({ postings: entries.slice(start), reference: line.reference, narration: line.narration });
         total += value;
         if (doc.voucherLines) numberValue(toMajor(total), 'Voucher total');
         const account = accounts.get(line.partyId || line.accountId || line.debitId || line.toId || line.cashId) || items.get(line.itemId);
@@ -374,7 +377,7 @@ export function replay(state) {
         doc.dueDate = addDays(doc.date, doc.terms);
       }
     }
-    doc.entries = post(doc, entries);
+    doc.entries = post(doc, entries, voucherDetails);
     posted.push(doc);
     documentsById.set(doc.id, doc);
     documentsByNumber.set(norm(doc.number), doc);
@@ -535,25 +538,58 @@ export function allOutstanding(book) {
     .sort((left, right) => (left.dueDate || left.date).localeCompare(right.dueDate || right.date) || left.party.localeCompare(right.party));
 }
 
-export function ledgerTotals(book, accountId, period) {
+export function ledgerTotals(book, accountId, period, { detailed = false } = {}) {
   const account = book.accounts.get(accountId);
   if (!account) throw new Error('Select an account to view its ledger.');
   const entries = book.ledgerEntries.get(accountId) || [];
-  const beforePeriod = row => !row.doc.date || (period.from && row.doc.date < period.from);
-  const openingBalance = period ? entries.reduce((sum, row) => beforePeriod(row) ? sum + row.debit - row.credit : sum, 0)
+  const firstActivity = detailed && !period ? entries.findIndex(({ doc }) => doc.kind !== 'opening') : -1;
+  const beforePeriod = ({ doc }, index) => !doc.date || (period
+    ? period.from && doc.date < period.from
+    : firstActivity === -1 || index < firstActivity);
+  const openingBalance = period || detailed
+    ? entries.reduce((sum, row, index) => beforePeriod(row, index) ? sum + row.debit - row.credit : sum, 0)
     : book.openings.get(accountId) || 0;
   let running = openingBalance;
   let received = 0;
-  const visible = period ? entries.filter(row => !beforePeriod(row) && (!period.to || row.doc.date <= period.to))
+  let totalDebit = 0;
+  let totalCredit = 0;
+  const visible = period || detailed
+    ? entries.filter((row, index) => !beforePeriod(row, index) && (!period?.to || row.doc.date <= period.to))
     : entries.filter(({ doc }) => doc.kind !== 'opening');
-  const rows = visible.map(({ doc, debit, credit }) => {
-    running += debit - credit;
-    const payment = doc.kind === 'receipt' ? credit : (doc.kind === 'sale' || doc.kind === 'counter') && doc.partyId === accountId ? toMinor(doc.paid) : 0;
-    received += payment;
-    return { id: doc.id, number: doc.number, date: doc.date, kind: doc.kind, narration: doc.narration || doc.title, debit: toMajor(debit), credit: toMajor(credit), balance: toMajor(running), paymentReceived: toMajor(payment) };
+  const rows = visible.flatMap(({ doc, debit, credit, voucherDetails }) => {
+    // Keep the original posting order and narration of each voucher line for this account.
+    const lines = detailed && voucherDetails ? voucherDetails.flatMap(({ postings, reference, narration }) => {
+      const matching = postings.filter(([id, value]) => id === accountId && value);
+      if (!matching.length) return [];
+      return [{
+        reference, narration,
+        debit: matching.reduce((sum, [, value]) => sum + Math.max(value, 0), 0),
+        credit: matching.reduce((sum, [, value]) => sum + Math.max(-value, 0), 0),
+      }];
+    }) : [{ debit, credit, reference: doc.reference, narration: doc.narration }];
+    return lines.map(({ debit, credit, reference, narration }) => {
+      running += debit - credit;
+      totalDebit += debit;
+      totalCredit += credit;
+      const payment = doc.kind === 'receipt' ? credit : (doc.kind === 'sale' || doc.kind === 'counter') && doc.partyId === accountId ? toMinor(doc.paid) : 0;
+      received += payment;
+      return {
+        id: doc.id, number: doc.number, date: doc.date, kind: doc.kind,
+        ...(detailed ? { title: doc.title, narration, reference } : { narration: narration || doc.title }),
+        debit: toMajor(debit), credit: toMajor(credit), balance: toMajor(running), paymentReceived: toMajor(payment),
+      };
+    });
   });
-  const invoices = partyInvoices(book, accountId, period?.to || today());
-  return { account, openingBalance: toMajor(openingBalance), balance: toMajor(running), received: toMajor(received), outstanding: toMajor(invoices.reduce((sum, invoice) => sum + toMinor(invoice.outstanding), 0)), rows, invoices };
+  const asOf = today();
+  const invoices = partyInvoices(book, accountId, period?.to || asOf);
+  const lastDate = entries.at(-1)?.doc.date || '';
+  const to = period?.to || (lastDate > asOf ? lastDate : asOf);
+  const from = period?.from || entries.find(({ doc }) => doc.date)?.doc.date || to;
+  return {
+    account, openingBalance: toMajor(openingBalance), balance: toMajor(running), received: toMajor(received),
+    outstanding: toMajor(invoices.reduce((sum, invoice) => sum + toMinor(invoice.outstanding), 0)), rows, invoices,
+    ...(detailed ? { from, to, totalDebit: toMajor(totalDebit), totalCredit: toMajor(totalCredit) } : {}),
+  };
 }
 
 export function inventoryReportRows(book, items, warehouseId, includeValue) {

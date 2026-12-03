@@ -809,7 +809,7 @@ export const demo = {
 
   ledger(accountId) {
     const current = access('accounting');
-    return clone(ledgerTotals(bookFor(current.entry), accountId));
+    return clone(ledgerTotals(bookFor(current.entry), accountId, undefined, { detailed: true }));
   },
 
   cashStatement() {

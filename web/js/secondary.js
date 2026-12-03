@@ -2,6 +2,7 @@ import { emptyRow, options, secondaryPage, stats, urdu } from './secondary-compo
 import { faq, guides, shortcuts } from './guides.js';
 import { renderSetup } from './setup.js';
 import { renderReports } from './reports.js';
+import { renderPartyLedger } from './party-ledger.js';
 
 const paymentStatuses = {
   overdue: 'Overdue',
@@ -26,100 +27,6 @@ function bindReportActions(page, ui, actions = {}) {
   const printPage = () => window.print();
   print?.addEventListener('click', printPage);
   ui.setActions({ refresh: ui.refresh, ...actions, ...(print ? { print: printPage } : {}) });
-}
-
-function balanceText(ui, value) {
-  if (!value) return ui.money(0);
-  return `${ui.money(Math.abs(value))} ${value < 0 ? 'Cr' : 'Dr'}`;
-}
-
-function ledgerBody(ui, data) {
-  if (!data?.account) return '<div class="card empty">Choose an account to see its ledger.</div>';
-  const { account, openingBalance, balance, received, outstanding, rows, invoices } = data;
-  return `
-    ${stats(ui, [
-      ['Opening balance', balanceText(ui, openingBalance), 'archive'],
-      ['Payments received', ui.money(received), 'wallet'],
-      ['Outstanding invoices', ui.money(outstanding), 'clock'],
-      ['Closing balance', balanceText(ui, balance), 'book-open'],
-    ])}
-    <section class="card sp-panel sp-table-panel">
-      <div class="sp-panel-heading">
-        <div><h2>${ui.escape(account.name)} ${urdu(ui, account.urdu)}</h2><p>Account activity and running balance</p></div>
-        <span class="sp-code">${ui.escape(account.code)}</span>
-      </div>
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th scope="col">Date</th><th scope="col">Voucher no.</th><th scope="col">Description</th><th scope="col" class="sp-number">Debit</th><th scope="col" class="sp-number">Credit</th><th scope="col" class="sp-number">Payment received</th><th scope="col" class="sp-number">Balance</th></tr></thead>
-          <tbody>
-            ${(rows ?? []).map(row => `<tr>
-              <td class="sp-nowrap">${ui.date(row.date)}</td>
-              <td><span class="sp-code">${ui.escape(row.number)}</span></td>
-              <td dir="auto">${ui.escape(row.narration || '—')}</td>
-              <td class="sp-number">${row.debit ? ui.money(row.debit) : '—'}</td>
-              <td class="sp-number">${row.credit ? ui.money(row.credit) : '—'}</td>
-              <td class="sp-number">${row.paymentReceived ? ui.money(row.paymentReceived) : '—'}</td>
-              <td class="sp-number"><strong>${balanceText(ui, row.balance)}</strong></td>
-            </tr>`).join('') || emptyRow(7, 'This account has no posted entries.')}
-          </tbody>
-        </table>
-      </div>
-    </section>
-    <section class="card sp-panel sp-table-panel">
-      <div class="sp-panel-heading"><div><h2>Outstanding invoices</h2><p>Unpaid balances after receipts and credits</p></div></div>
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th scope="col">Invoice</th><th scope="col">Due date</th><th scope="col" class="sp-number">Total</th><th scope="col" class="sp-number">Paid</th><th scope="col" class="sp-number">Credits</th><th scope="col" class="sp-number">Outstanding</th><th scope="col">Status</th></tr></thead>
-          <tbody>
-            ${(invoices ?? []).filter(row => row.outstanding > 0).map(row => `<tr>
-              <td><span class="sp-code">${ui.escape(row.number)}</span></td><td class="sp-nowrap">${ui.date(row.dueDate)}</td>
-              <td class="sp-number">${ui.money(row.total)}</td><td class="sp-number">${ui.money(row.paid)}</td>
-              <td class="sp-number">${row.returned ? ui.money(row.returned) : '—'}</td>
-              <td class="sp-number"><strong>${ui.money(row.outstanding)}</strong></td><td>${paymentChip(row.status)}</td>
-            </tr>`).join('') || emptyRow(7, 'This account has no outstanding invoices.')}
-          </tbody>
-        </table>
-      </div>
-    </section>`;
-}
-
-function renderLedger(ui) {
-  const page = secondaryPage(ui, 'Party ledger', 'Review debits, credits and outstanding invoices by account.', printButton(ui));
-  const groups = [['parties', 'Parties'], ['cash', 'Cash accounts'], ['banks', 'Bank accounts']]
-    .map(([kind, label]) => [label, ui.demo.list(kind).map(account => [account.id, [account.name, account.urdu, account.code].filter(Boolean).join(' · ')])]);
-  const requested = ui.params?.id;
-  const defaultId = requested ?? groups.find(([, choices]) => choices.length)?.[1][0][0];
-  page.insertAdjacentHTML('beforeend', `
-    <div class="card sp-account-picker">
-      <label class="field"><span>Account</span><select name="account"></select></label>
-      <label class="field sp-inline-field"><span>Find an account</span><input name="account-search" type="search" placeholder="Name or account code"></label>
-    </div>
-    <div class="sp-stack" data-ledger-body></div>`);
-  const picker = page.querySelector('select');
-  const search = page.querySelector('[name=account-search]');
-  const body = page.querySelector('[data-ledger-body]');
-  const update = () => { body.innerHTML = ledgerBody(ui, picker.value ? ui.demo.ledger(picker.value) : null); };
-  const updateOptions = selected => {
-    const query = search.value.trim().toLowerCase();
-    const markup = groups.map(([label, choices]) => {
-      const visible = choices.filter(([, text]) => text.toLowerCase().includes(query));
-      return visible.length ? `<optgroup label="${label}">${options(ui, visible, selected)}</optgroup>` : '';
-    }).join('');
-    picker.innerHTML = markup || '<option value="">No accounts match</option>';
-    picker.disabled = !markup;
-    update();
-  };
-  picker.addEventListener('change', update);
-  search.addEventListener('input', () => updateOptions(picker.value));
-  search.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !picker.disabled) {
-      event.preventDefault();
-      picker.focus();
-    }
-  });
-  updateOptions(defaultId);
-  bindReportActions(page, ui, { search: () => search.focus() });
-  return page;
 }
 
 function trialFooter(ui, columns, debit, credit) {
@@ -336,7 +243,7 @@ function renderHelp(ui) {
 }
 
 const screens = {
-  'accounting.ledger': renderLedger,
+  'accounting.ledger': renderPartyLedger,
   'accounting.trial': renderTrial,
   'accounting.sub-trial': ui => renderTrial(ui, true),
   'accounting.profit': renderProfit,
@@ -345,7 +252,7 @@ const screens = {
 };
 
 const retainedFields = {
-  'accounting.ledger': ['account-search', 'account'],
+  'accounting.ledger': ['account-search'],
   'accounting.trial': [],
   'accounting.sub-trial': ['group', 'category'],
   'accounting.profit': ['year'],

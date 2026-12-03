@@ -65,8 +65,8 @@ export const guides = [
   {
     question: 'Check a party ledger',
     urduTitle: 'پارٹی کا کھاتہ دیکھیں',
-    answer: 'Open Accounting → Party ledger and choose an account. Review the opening balance, debits, credits and payments. Open Late payments to see which invoices are due.',
-    urdu: 'اکاؤنٹنگ میں پارٹی لیجر کھول کر کھاتہ منتخب کریں۔ ابتدائی بقایا، ڈیبٹ، کریڈٹ اور وصولی دیکھیں۔ بقایا بلوں کی تاریخ دیکھنے کے لیے تاخیر والی ادائیگیاں کھولیں۔',
+    answer: 'Open Accounting → Party ledger and choose an account. The first page shows the opening balance and the last page shows debit and credit totals and the closing balance. Open Late payments to see which invoices are due.',
+    urdu: 'اکاؤنٹنگ میں پارٹی لیجر کھول کر کھاتہ منتخب کریں۔ پہلے صفحے پر سابقہ بیلنس اور آخری صفحے پر جمع، نام اور آخری بیلنس دیکھیں۔ بقایا بلوں کی تاریخ دیکھنے کے لیے تاخیر والی ادائیگیاں کھولیں۔',
   },
 ];
 

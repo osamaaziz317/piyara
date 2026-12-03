@@ -332,7 +332,7 @@ function renderShell(initialRoute = 'dashboard') {
     else {
       const route = trigger.dataset.nav;
       if (!route.includes('.') && categories.get(route)?.children) toggleGroup(route, true);
-      go(route);
+      go(route, (rootDefaults[route] ?? route) === 'accounting.ledger' ? {} : undefined);
     }
   });
   shell.querySelector('.topbar').addEventListener('click', event => {
