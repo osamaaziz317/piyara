@@ -2,6 +2,7 @@ import { printRecord } from './entry-ui.js';
 import { reportGroups } from './guides.js';
 import { kindLabels, label, reportTables } from './report-tables.js';
 import { renderCashStatement } from './cash-statement.js';
+import { formatDateInput, parseDateInput } from './ui.js';
 
 const filtersByReport = {
   'voucher-printing': ['from', 'to', 'kind', 'voucher'],
@@ -51,7 +52,8 @@ function years(ui) {
 function field(ui, key) {
   const title = label(ui, filterLabels[key]);
   const name = key === 'asOf' ? 'to' : key;
-  const control = periodFilters.includes(key) ? `<input name="${name}" type="date" ${key === 'asOf' ? 'required' : ''}>`
+  const control = periodFilters.includes(key)
+    ? `<input name="${name}" type="text" data-date-filter inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off" ${key === 'asOf' ? 'required' : ''}>`
     : `<select name="${name}"></select>`;
   return `<label class="field report-filter"><span>${title}</span>${control}</label>`;
 }
@@ -106,18 +108,33 @@ function workspace(ui, host, entry, state) {
   if (controls.stock) staticChoices.stock = stockChoices;
   const optional = key => Object.hasOwn(allOptions, key) && !(key === 'account' && id === 'account-ledger');
   const selections = (key, rows) => optional(key) ? [{ id: '', name: allOptions[key][0], urdu: allOptions[key][1] }, ...rows] : rows;
-  const read = () => Object.fromEntries(Object.entries(controls).map(([name, control]) => [name, control.value]));
+  const read = () => Object.fromEntries(Object.entries(controls).map(([name, control]) => {
+    if (!control.hasAttribute('data-date-filter')) return [name, control.value];
+    const raw = control.value.trim();
+    return [name, raw ? parseDateInput(raw) || `invalid:${raw}` : ''];
+  }));
   const defaults = state.get(id) ?? { to: keys.includes('asOf') ? ui.today() : '', year: String(Number.parseInt(ui.demo.profile().financialYear, 10)) };
   for (const [key, control] of Object.entries(controls)) {
-    if (control.tagName !== 'SELECT') control.value = defaults[key] || '';
+    if (control.hasAttribute('data-date-filter')) control.value = formatDateInput(defaults[key] || '');
+    else if (control.tagName !== 'SELECT') control.value = defaults[key] || '';
     else if (staticChoices[key]) setOptions(ui, control, selections(key, staticChoices[key]), defaults[key]);
   }
 
   function update(params = read()) {
     alert.hidden = true;
+    const invalidDate = ['from', 'to'].find(key => params[key]?.startsWith('invalid:'));
+    if (invalidDate) {
+      alert.innerHTML = label(ui, [`Enter a valid ${invalidDate === 'from' ? 'From' : 'To'} date as DD-MM-YYYY.`,
+        `درست ${invalidDate === 'from' ? 'ابتدائی' : 'آخری'} تاریخ DD-MM-YYYY کی صورت میں درج کریں۔`]);
+      alert.hidden = false;
+      preview.hidden = true;
+      if (print) print.disabled = true;
+      return;
+    }
     if (keys.includes('asOf') && !params.to) {
-      controls.to.value = ui.today();
-      params = { ...params, to: controls.to.value };
+      const currentDate = ui.today();
+      controls.to.value = formatDateInput(currentDate);
+      params = { ...params, to: currentDate };
     }
     if (params.from && params.to && params.from > params.to) {
       alert.hidden = false;
@@ -167,7 +184,7 @@ function workspace(ui, host, entry, state) {
   host.querySelector('.report-filters').addEventListener('change', () => update());
   print?.addEventListener('click', printSheet);
   ui.setActions({ refresh: () => update(), search: () => Object.values(controls)[0]?.focus(), ...(print ? { print: printSheet } : {}) });
-  update({ ...read(), ...defaults });
+  update();
   return { refresh: () => update() };
 }
 

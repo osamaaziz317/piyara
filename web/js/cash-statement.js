@@ -1,6 +1,7 @@
 import { DOCUMENT_TYPES } from './demo-seed.js';
 import { printRecord } from './entry-ui.js';
 import { options } from './secondary-components.js';
+import { formatDateInput, parseDateInput } from './ui.js';
 
 const route = 'reports.cash-statement';
 const report = 'cash-statement';
@@ -183,15 +184,15 @@ export function renderCashStatement(ui) {
 
   let accounts = ui.demo.reportData(report).options.account;
   page.innerHTML = `<form class="card cash-filters no-print">
-    <label class="field"><span>From date</span><input name="from" type="date" min="0001-01-01" max="9999-12-31" required></label>
-    <label class="field"><span>To date</span><input name="to" type="date" min="0001-01-01" max="9999-12-31" required></label>
+    <label class="field"><span>From date (DD-MM-YYYY)</span><input name="from" type="text" inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off" required></label>
+    <label class="field"><span>To date (DD-MM-YYYY)</span><input name="to" type="text" inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off" required></label>
     <label class="field"><span>Account</span><select name="account"></select></label>
     <label class="field"><span>Find an account</span><input name="account-search" type="search" placeholder="Name or account code" dir="auto" autocomplete="off"></label>
   </form>`;
   const form = page.querySelector('form');
   const { from, to, account, 'account-search': search } = form.elements;
-  from.value = filters.from ?? '';
-  to.value = filters.to ?? '';
+  from.value = formatDateInput(filters.from ?? '');
+  to.value = formatDateInput(filters.to ?? '');
   search.value = filters.search ?? '';
 
   function updateOptions(selected) {
@@ -201,9 +202,21 @@ export function renderCashStatement(ui) {
   }
 
   function open() {
-    to.setCustomValidity(from.value && to.value && to.value < from.value ? 'To date must be on or after From date.' : '');
-    if (!from.value || !to.value || !form.reportValidity()) return;
-    ui.go(route, { open: true, filters: { from: from.value, to: to.value, account: account.value, search: search.value } });
+    from.setCustomValidity('');
+    to.setCustomValidity('');
+    const fromDate = parseDateInput(from.value);
+    const toDate = parseDateInput(to.value);
+    if (!from.value.trim()) from.setCustomValidity('Enter a start date as DD-MM-YYYY.');
+    else if (!fromDate) from.setCustomValidity('Enter a valid start date as DD-MM-YYYY.');
+    if (!to.value.trim()) to.setCustomValidity('Enter an end date as DD-MM-YYYY.');
+    else if (!toDate) to.setCustomValidity('Enter a valid end date as DD-MM-YYYY.');
+    if (fromDate && toDate && toDate < fromDate) to.setCustomValidity('To date must be on or after From date.');
+    const invalid = [from, to].find(input => !input.checkValidity());
+    if (invalid) {
+      invalid.reportValidity();
+      return;
+    }
+    ui.go(route, { open: true, filters: { from: fromDate, to: toDate, account: account.value, search: search.value } });
   }
 
   form.addEventListener('change', event => { if (event.target !== search) open(); });

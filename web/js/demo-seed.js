@@ -57,7 +57,13 @@ export function defaultSettings() {
   };
 }
 
-const record = (id, code, name, urdu, extras = {}) => ({ id, code, name, urdu, active: true, ...extras });
+const unpaddedCode = code => {
+  const value = String(code);
+  if (/^\d+$/.test(value)) return value.replace(/^0+(?=\d)/, '');
+  const match = /^(.*-)(\d+)$/.exec(value);
+  return match ? `${match[1]}${match[2].replace(/^0+(?=\d)/, '')}` : value;
+};
+const record = (id, code, name, urdu, extras = {}) => ({ id, code: unpaddedCode(code), name, urdu, active: true, ...extras });
 
 function sampleMasters(tyres) {
   const cities = [
@@ -180,11 +186,8 @@ export function seed(client) {
   function add(kind, date, data) {
     const sequence = (sequences[kind] || 0) + 1;
     sequences[kind] = sequence;
-    const formattedSequence = DOCUMENT_TYPES[kind].section === 'financial'
-      ? String(sequence)
-      : String(sequence).padStart(5, '0');
     const row = {
-      ...data, id: `sample-${kind}-${sequence}`, number: `${settings.numbering[kind]}-${formattedSequence}`,
+      ...data, id: `sample-${kind}-${sequence}`, number: `${settings.numbering[kind]}-${sequence}`,
       kind, date, order: documents.length + 1, status: 'posted', valuation: settings.stockValuation,
       precision: settings.decimalPrecision, breakageTreatment: settings.breakageTreatment,
     };

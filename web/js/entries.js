@@ -1,7 +1,7 @@
 import { calculateDocumentTotals } from "./demo.js";
 import { voucherLines, voucherLineTotal } from "./demo-accounting.js";
 import { masterDefinitions, masterGroups, renderMaster } from "./masters.js";
-import { feedbackSound } from "./ui.js";
+import { feedbackSound, formatDateInput, parseDateInput } from "./ui.js";
 import {
   bilingual, button, enterAdvance, errors, field, findMatch, icon, listTable, makePage,
   optionList, printRecord, setupPicker, tabFields, textInput, urdu
@@ -32,29 +32,21 @@ const inventoryDescription = "Handle sales, purchases, returns and damaged stock
 let nextFieldId = 0;
 
 function formatEntryDate(value) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? ""));
-  return match ? `${match[3]}/${match[2]}/${match[1]}` : "";
+  return formatDateInput(value);
 }
 
 function parseEntryDate(value) {
   const raw = String(value ?? "");
   const shorthand = /^\d{6}$/.test(raw);
-  const match = shorthand ? null : /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(raw);
-  if (!shorthand && !match) return "";
-  const day = shorthand ? raw.slice(0, 2) : match[1];
-  const month = shorthand ? raw.slice(2, 4) : match[2];
-  const year = shorthand ? `20${raw.slice(4, 6)}` : match[3];
-  const parsed = new Date(0);
-  parsed.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
-  parsed.setUTCHours(0, 0, 0, 0);
-  if (parsed.getUTCFullYear() !== Number(year) || parsed.getUTCMonth() !== Number(month) - 1 || parsed.getUTCDate() !== Number(day)) return "";
-  return `${year}-${month}-${day}`;
+  if (!shorthand) return parseDateInput(raw);
+  const formatted = `${raw.slice(0, 2)}-${raw.slice(2, 4)}-20${raw.slice(4, 6)}`;
+  return parseDateInput(formatted);
 }
 
 function entryDateError(value, today) {
   if (!value) return "";
   const parsed = parseEntryDate(value);
-  if (!parsed) return "Enter a valid date in DD/MM/YYYY format or six-digit DDMMYY format.";
+  if (!parsed) return "Enter a valid date in DD-MM-YYYY format or six-digit DDMMYY format.";
   if (parsed > today) return "Date cannot be later than today.";
   return "";
 }
@@ -97,7 +89,7 @@ function entryField(ui, label, name, value, { type = "text", step, min, max, req
   const a11yHint = hint ? `aria-describedby="${hintId}"` : "";
   const extra = `type="${date ? "text" : type}" data-enter ${required ? "required" : ""} ${readOnly ? "readonly" : ""} ${a11yHint}
     ${numeric ? `inputmode="${inputmode ?? "decimal"}" step="${step ?? 0.01}" min="${min ?? 0}"${max != null ? ` max="${max}"` : ""}`
-      : date ? 'inputmode="numeric" maxlength="10" placeholder="dd/mm/yyyy" autocomplete="off"'
+      : date ? 'inputmode="numeric" maxlength="10" placeholder="dd-mm-yyyy" autocomplete="off"'
         : 'maxlength="100" dir="auto"'}`;
   return field(label, `${textInput(name, value, ui, extra)}${hint ? `<small id="${hintId}" class="entry-field-hint">${hint}</small>` : ""}`, { required, wide });
 }

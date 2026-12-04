@@ -36,6 +36,12 @@ const accountTypes = ['Customer', 'Supplier', 'Expense', 'Income', 'Asset', 'Lia
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const clean = (value) => String(value ?? '').trim();
 const lower = (value) => clean(value).toLowerCase();
+const unpaddedCode = (value) => {
+  if (typeof value !== 'string') return value;
+  if (/^\d+$/.test(value)) return value.replace(/^0+(?=\d)/, '');
+  const match = /^(.*-)(\d+)$/.exec(value);
+  return match ? `${match[1]}${match[2].replace(/^0+(?=\d)/, '')}` : value;
+};
 const now = () => new Date().toISOString();
 const stamp = () => Date.now();
 const cache = new Map();
@@ -46,20 +52,67 @@ function readStorage(storage, key) {
   return globalThis[storage]?.getItem(key) ?? fallbacks[storage].get(key) ?? null;
 }
 
-function normalizeFinancialDocumentNumbers(data) {
+function normalizeLegacyNumberPadding(data) {
   const candidates = data.documents.map((doc) => {
-    if (DOCUMENT_TYPES[doc.kind]?.section !== 'financial' || typeof doc.number !== 'string') return doc.number;
+    if (!DOCUMENT_TYPES[doc.kind] || typeof doc.number !== 'string') return doc.number;
     return doc.number.replace(/-(\d+)$/, (_, sequence) => `-${sequence.replace(/^0+(?=\d)/, '')}`);
   });
   const counts = new Map();
   for (const number of candidates) counts.set(lower(number), (counts.get(lower(number)) || 0) + 1);
   let changed = false;
+  const numberChanges = new Map();
   data.documents.forEach((doc, index) => {
     if (candidates[index] !== doc.number && counts.get(lower(candidates[index])) === 1) {
+      numberChanges.set(lower(doc.number), candidates[index]);
       doc.number = candidates[index];
       changed = true;
     }
   });
+  const mappedNumber = value => numberChanges.get(lower(value)) || value;
+  const updateDocumentReferences = value => {
+    if (Array.isArray(value)) {
+      value.forEach(updateDocumentReferences);
+    } else if (value && typeof value === 'object') {
+      for (const [key, nested] of Object.entries(value)) {
+        if ((key === 'number' || key === 'reference' || key === 'record') && typeof nested === 'string') {
+          value[key] = mappedNumber(nested);
+        } else {
+          updateDocumentReferences(nested);
+        }
+      }
+    }
+  };
+  updateDocumentReferences(data.documents);
+  updateDocumentReferences(data.audit);
+
+  const normalizeMasterCodes = (rows) => {
+    const codes = rows.map(({ code }) => unpaddedCode(code));
+    const codeCounts = new Map();
+    for (const code of codes) codeCounts.set(lower(code), (codeCounts.get(lower(code)) || 0) + 1);
+    const mappings = new Map();
+    rows.forEach((row, index) => {
+      if (codes[index] !== row.code && codeCounts.get(lower(codes[index])) === 1) {
+        mappings.set(lower(row.code), codes[index]);
+        row.code = codes[index];
+        changed = true;
+      }
+    });
+    return mappings;
+  };
+  let cityCodeChanges = new Map();
+  for (const [collection, rows] of Object.entries(data.masters)) {
+    const mappings = normalizeMasterCodes(rows);
+    if (collection === 'cities') cityCodeChanges = mappings;
+  }
+  for (const rows of [data.masters.parties, data.masters.warehouses]) {
+    for (const row of rows) {
+      const code = cityCodeChanges.get(lower(row.cityCode));
+      if (code) {
+        row.cityCode = code;
+        changed = true;
+      }
+    }
+  }
   return changed;
 }
 
@@ -75,7 +128,7 @@ function writeStorage(storage, key, value) {
 }
 
 function put(clientId, data, book) {
-  const numbersChanged = normalizeFinancialDocumentNumbers(data);
+  const numbersChanged = normalizeLegacyNumberPadding(data);
   const raw = JSON.stringify(data);
   writeStorage('localStorage', `${STORAGE_PREFIX}:${clientId}`, raw);
   const entry = { raw, data, book: numbersChanged ? undefined : book };
@@ -91,7 +144,7 @@ function store(clientId) {
   const cached = cache.get(clientId);
   if (cached?.raw === raw) return cached;
   const data = JSON.parse(raw);
-  if (normalizeFinancialDocumentNumbers(data)) return put(clientId, data);
+  if (normalizeLegacyNumberPadding(data)) return put(clientId, data);
   const entry = { raw, data, book: undefined };
   cache.set(clientId, entry);
   return entry;
@@ -227,7 +280,7 @@ function draftCode(data, kind) {
     const sequence = code.slice(prefix.length + 1);
     return /^\d{1,12}$/.test(sequence) ? Number(sequence) : 0;
   });
-  return `${prefix}-${String(numbers.reduce((max, value) => Math.max(max, value), 0) + 1).padStart(3, '0')}`;
+  return `${prefix}-${numbers.reduce((max, value) => Math.max(max, value), 0) + 1}`;
 }
 
 function draftNumber(data, kind) {
@@ -239,10 +292,7 @@ function draftNumber(data, kind) {
   let number;
   do {
     sequence += 1;
-    const formattedSequence = definition.section === 'financial'
-      ? String(sequence)
-      : String(sequence).padStart(5, '0');
-    number = `${prefix}-${formattedSequence}`;
+    number = `${prefix}-${sequence}`;
   } while (taken.has(lower(number)));
   return { sequence, number };
 }

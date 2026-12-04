@@ -94,7 +94,24 @@ export function date(value, options = {}) {
   if (Number.isNaN(valueDate.valueOf())) return '—';
   return new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Karachi', day: '2-digit', month: '2-digit', year: 'numeric', ...options
-  }).format(valueDate);
+  }).format(valueDate).replace(/\//g, '-');
+}
+
+export function formatDateInput(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? ''));
+  return match ? `${match[3]}-${match[2]}-${match[1]}` : '';
+}
+
+export function parseDateInput(value) {
+  const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(String(value ?? '').trim());
+  if (!match) return '';
+  const [, day, month, year] = match;
+  const parsed = new Date(0);
+  parsed.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
+  parsed.setUTCHours(0, 0, 0, 0);
+  if (parsed.getUTCFullYear() !== Number(year) || parsed.getUTCMonth() !== Number(month) - 1
+    || parsed.getUTCDate() !== Number(day)) return '';
+  return `${year}-${month}-${day}`;
 }
 
 export function feedbackSound(kind) {
