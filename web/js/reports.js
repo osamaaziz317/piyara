@@ -124,8 +124,8 @@ function workspace(ui, host, entry, state) {
     alert.hidden = true;
     const invalidDate = ['from', 'to'].find(key => params[key]?.startsWith('invalid:'));
     if (invalidDate) {
-      alert.innerHTML = label(ui, [`Enter a valid ${invalidDate === 'from' ? 'From' : 'To'} date as DD-MM-YYYY.`,
-        `درست ${invalidDate === 'from' ? 'ابتدائی' : 'آخری'} تاریخ DD-MM-YYYY کی صورت میں درج کریں۔`]);
+      alert.innerHTML = label(ui, [`Enter a valid ${invalidDate === 'from' ? 'From' : 'To'} date as DD-MM-YYYY or six-digit DDMMYY.`,
+        `درست ${invalidDate === 'from' ? 'ابتدائی' : 'آخری'} تاریخ DD-MM-YYYY یا چھ ہندسوں کی DDMMYY صورت میں درج کریں۔`]);
       alert.hidden = false;
       preview.hidden = true;
       if (print) print.disabled = true;
@@ -181,7 +181,18 @@ function workspace(ui, host, entry, state) {
     }, { once: true });
     printRecord(preview.firstElementChild.outerHTML);
   };
-  host.querySelector('.report-filters').addEventListener('change', () => update());
+  const reportFilters = host.querySelector('.report-filters');
+  reportFilters.addEventListener('change', () => update());
+  reportFilters.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing || !event.target.matches('[data-date-filter]')) return;
+    event.preventDefault();
+    const input = event.target;
+    const raw = input.value.trim();
+    const parsed = parseDateInput(raw);
+    if (parsed) input.value = formatDateInput(parsed);
+    update();
+    if (input.name === 'from' && controls.to && (!raw || parsed)) controls.to.focus();
+  });
   print?.addEventListener('click', printSheet);
   ui.setActions({ refresh: () => update(), search: () => Object.values(controls)[0]?.focus(), ...(print ? { print: printSheet } : {}) });
   update();

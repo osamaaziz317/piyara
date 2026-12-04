@@ -1,5 +1,6 @@
 import { DOCUMENT_TYPES } from './demo-seed.js';
 import { printRecord } from './entry-ui.js';
+import { parseDateInput } from './ui.js';
 
 const route = 'accounting.ledger';
 const amount = new Intl.NumberFormat('en-PK', { maximumFractionDigits: 4 });
@@ -16,14 +17,6 @@ function negativeMoney(ui, value) {
     : `${formatted.slice(0, separator)} -${formatted.slice(separator + 1)}`;
 }
 
-function parseDateInput(value) {
-  const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(value);
-  if (!match) return '';
-  const [, day, month, year] = match;
-  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
-  if (date.getUTCFullYear() !== Number(year) || date.getUTCMonth() !== Number(month) - 1 || date.getUTCDate() !== Number(day)) return '';
-  return `${year}-${month}-${day}`;
-}
 const balanceSide = value => value > 0 ? 'Dr' : value < 0 ? 'Cr' : 'NIL';
 const balanceAmount = value => value ? `${value < 0 ? '-' : ''}${amount.format(Math.abs(value))}` : '';
 
@@ -222,6 +215,13 @@ export function renderPartyLedger(ui) {
     input.focus();
     input.select();
   };
+  const normalizeDateField = input => {
+    const raw = input.value.trim();
+    const parsed = raw ? parseDateInput(raw) : '';
+    input.setCustomValidity(raw && !parsed ? 'Enter a valid date as DD-MM-YYYY or six-digit DDMMYY.' : '');
+    if (parsed) input.value = formatDateInput(parsed);
+    return !raw || Boolean(parsed);
+  };
   const updateAccountResults = () => {
     const query = search.value.trim().toLowerCase();
     const matches = groups.flatMap(([label, choices]) => choices
@@ -269,9 +269,17 @@ export function renderPartyLedger(ui) {
       focusAndSelect(from);
     } else if (event.target === from) {
       event.preventDefault();
+      if (!normalizeDateField(from)) {
+        from.reportValidity();
+        return;
+      }
       focusAndSelect(to);
     } else if (event.target === to) {
       event.preventDefault();
+      if (!normalizeDateField(to)) {
+        to.reportValidity();
+        return;
+      }
       selectionForm.querySelector('[type="submit"]').focus();
     }
   });
@@ -290,8 +298,10 @@ export function renderPartyLedger(ui) {
     }
     const start = parseDateInput(from.value.trim());
     const end = parseDateInput(to.value.trim());
-    if (from.value.trim() && !start) from.setCustomValidity('Enter a valid start date as DD-MM-YYYY.');
-    if (to.value.trim() && !end) to.setCustomValidity('Enter a valid end date as DD-MM-YYYY.');
+    if (start) from.value = formatDateInput(start);
+    if (end) to.value = formatDateInput(end);
+    if (from.value.trim() && !start) from.setCustomValidity('Enter a valid start date as DD-MM-YYYY or six-digit DDMMYY.');
+    if (to.value.trim() && !end) to.setCustomValidity('Enter a valid end date as DD-MM-YYYY or six-digit DDMMYY.');
     if (!from.value.trim() && to.value.trim()) from.setCustomValidity('Enter a start date when using an end date.');
     if (from.value.trim() && !to.value.trim()) to.setCustomValidity('Enter an end date when using a start date.');
     if (start && end && start > end) to.setCustomValidity('End date must be on or after start date.');

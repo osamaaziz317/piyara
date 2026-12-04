@@ -1,9 +1,21 @@
 import {demo, MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH} from './demo.js';
 import {voucherLines} from './demo-accounting.js';
-import {date, money, today, escape, element, icon, mark, modal, confirm, toast, feedbackSound} from './ui.js';
+import {date, money, today, escape, element, icon, mark, modal, confirm, toast, feedbackSound, formatDateInput, parseDateInput} from './ui.js';
 import {documentRoute, renderDashboard, typeLabel} from './dashboard.js';
 import {renderEntries} from './entries.js';
 import {renderSecondary} from './secondary.js';
+
+const dateInputSelector = 'input[name="date"], input[data-date-filter], input[data-voucher-date-filter], input[placeholder="DD-MM-YYYY"], input[placeholder="dd-mm-yyyy"]';
+function normalizeDateField(event) {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || !input.matches(dateInputSelector)) return;
+  if (event.type === 'keydown' && (event.key !== 'Enter' || event.isComposing)) return;
+  const parsed = parseDateInput(input.value);
+  if (parsed) input.value = formatDateInput(parsed);
+}
+document.addEventListener('keydown', normalizeDateField, true);
+document.addEventListener('change', normalizeDateField, true);
+document.addEventListener('focusout', normalizeDateField, true);
 
 const groups = [
   {id: 'dashboard', title: 'Dashboard', symbol: 'dashboard'},

@@ -52,6 +52,9 @@
 .entry-list-modal .entry-toolbar { padding: 0 0 12px; }
 .entry-list-modal .entry-list-footer { padding-inline: 0; }
 .entry-toolbar { min-height: 60px; padding: 10px 14px; }
+.entry-date-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.entry-date-filter { display: grid; gap: 3px; color: var(--muted); font-size: 10px; font-weight: 600; }
+.entry-date-filter input { width: 126px; min-height: 36px; padding: 6px 8px; font-size: 11px; }
 .entry-search {
   display: flex;
   gap: 8px;

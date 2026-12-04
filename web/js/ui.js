@@ -103,9 +103,13 @@ export function formatDateInput(value) {
 }
 
 export function parseDateInput(value) {
-  const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(String(value ?? '').trim());
-  if (!match) return '';
-  const [, day, month, year] = match;
+  const raw = String(value ?? '').trim();
+  const shorthand = /^\d{6}$/.test(raw);
+  const match = shorthand ? null : /^(\d{2})-(\d{2})-(\d{4})$/.exec(raw);
+  if (!shorthand && !match) return '';
+  const day = shorthand ? raw.slice(0, 2) : match[1];
+  const month = shorthand ? raw.slice(2, 4) : match[2];
+  const year = shorthand ? `20${raw.slice(4, 6)}` : match[3];
   const parsed = new Date(0);
   parsed.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
   parsed.setUTCHours(0, 0, 0, 0);

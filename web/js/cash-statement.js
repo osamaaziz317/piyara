@@ -201,17 +201,26 @@ export function renderCashStatement(ui) {
     account.innerHTML = options(ui, [['', 'All cash and bank accounts'], ...matches.map(row => [row.id, accountText(row)])], selected);
   }
 
-  function open() {
+  function validateDateRange(requireFrom = true, requireTo = true) {
     from.setCustomValidity('');
     to.setCustomValidity('');
     const fromDate = parseDateInput(from.value);
     const toDate = parseDateInput(to.value);
-    if (!from.value.trim()) from.setCustomValidity('Enter a start date as DD-MM-YYYY.');
-    else if (!fromDate) from.setCustomValidity('Enter a valid start date as DD-MM-YYYY.');
-    if (!to.value.trim()) to.setCustomValidity('Enter an end date as DD-MM-YYYY.');
-    else if (!toDate) to.setCustomValidity('Enter a valid end date as DD-MM-YYYY.');
+    if (fromDate) from.value = formatDateInput(fromDate);
+    if (toDate) to.value = formatDateInput(toDate);
+    if (!from.value.trim() && requireFrom) from.setCustomValidity('Enter a start date as DD-MM-YYYY.');
+    else if (from.value.trim() && !fromDate) from.setCustomValidity('Enter a valid start date as DD-MM-YYYY.');
+    if (!to.value.trim() && requireTo) to.setCustomValidity('Enter an end date as DD-MM-YYYY.');
+    else if (to.value.trim() && !toDate) to.setCustomValidity('Enter a valid end date as DD-MM-YYYY.');
     if (fromDate && toDate && toDate < fromDate) to.setCustomValidity('To date must be on or after From date.');
-    const invalid = [from, to].find(input => !input.checkValidity());
+    const invalid = [[from, requireFrom], [to, requireTo]].find(([input, required]) => (
+      (required || input.value.trim()) && !input.checkValidity()
+    ))?.[0];
+    return { fromDate, toDate, invalid };
+  }
+
+  function open() {
+    const { fromDate, toDate, invalid } = validateDateRange();
     if (invalid) {
       invalid.reportValidity();
       return;
@@ -219,14 +228,19 @@ export function renderCashStatement(ui) {
     ui.go(route, { open: true, filters: { from: fromDate, to: toDate, account: account.value, search: search.value } });
   }
 
-  form.addEventListener('change', event => { if (event.target !== search) open(); });
+  form.addEventListener('change', event => { if (event.target === account || event.target === to) open(); });
   form.addEventListener('submit', event => { event.preventDefault(); open(); });
   form.addEventListener('keydown', event => {
     if (event.key !== 'Enter' || event.isComposing) return;
     if (event.target === search) {
       event.preventDefault();
       account.focus();
-    } else if (from.value && to.value && event.target !== account) {
+    } else if (event.target === from) {
+      event.preventDefault();
+      const { invalid } = validateDateRange(true, false);
+      if (invalid) invalid.reportValidity();
+      else to.focus();
+    } else if (event.target === to) {
       event.preventDefault();
       open();
     }

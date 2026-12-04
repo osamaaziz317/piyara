@@ -354,12 +354,25 @@ function renderDocument(section, kind, ui) {
 
   function browse() {
     const table = listTable(ui, {
-      title: "Search saved transactions", searchPlaceholder: "Search by number, reference or party",
+      title: "Search saved transactions", searchPlaceholder: "Search by number, date, reference or party",
       columns: ["Number", "Date", "Account", "Amount", "Status", ""],
       rows: docList, value: record => record.id,
       initialQuery: ui.params?.query || "",
-      match: (query, record) => findMatch(query, [record.number, record.date, ...voucherLines(record)
+      match: (query, record) => findMatch(query, [record.number, record.date, ui.date(record.date), ...voucherLines(record)
         .flatMap(line => [line.reference, line.party, line.partyUr, line.narration])]),
+      extraToolbar: `<div class="entry-date-filters" aria-label="Filter saved transactions by date">
+        <label class="entry-date-filter"><span>From date</span><input type="text" name="date-from" data-table-filter data-voucher-date-filter inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off"></label>
+        <label class="entry-date-filter"><span>To date</span><input type="text" name="date-to" data-table-filter data-voucher-date-filter inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off"></label>
+      </div>`,
+      extraFilter: (root, record) => {
+        const from = root.querySelector('[name="date-from"]').value.trim();
+        const to = root.querySelector('[name="date-to"]').value.trim();
+        const fromDate = from ? parseDateInput(from) : "";
+        const toDate = to ? parseDateInput(to) : "";
+        return (!from || (fromDate && record.date >= fromDate))
+          && (!to || (toDate && record.date <= toDate))
+          && (!fromDate || !toDate || fromDate <= toDate);
+      },
       row: record => `
         <td><span class="entry-ref">${ui.escape(record.number)}</span></td>
         <td>${ui.escape(ui.date(record.date))}</td>
@@ -372,6 +385,39 @@ function renderDocument(section, kind, ui) {
       pageSize: 8
     });
     table.root.classList.add("entry-list-modal");
+    const fromDateInput = table.root.querySelector('[name="date-from"]');
+    const toDateInput = table.root.querySelector('[name="date-to"]');
+    const normalizeFilterDate = input => {
+      const parsed = input.value.trim() ? parseDateInput(input.value) : "";
+      if (parsed) input.value = formatDateInput(parsed);
+      return parsed;
+    };
+    const validateDateFilters = () => {
+      const fromDate = normalizeFilterDate(fromDateInput);
+      const toDate = normalizeFilterDate(toDateInput);
+      fromDateInput.setCustomValidity(fromDateInput.value.trim() && !fromDate ? "Enter a valid start date as DD-MM-YYYY or six-digit DDMMYY." : "");
+      toDateInput.setCustomValidity(toDateInput.value.trim() && !toDate ? "Enter a valid end date as DD-MM-YYYY or six-digit DDMMYY." : "");
+      if (fromDate && toDate && fromDate > toDate) toDateInput.setCustomValidity("End date must be on or after start date.");
+      return [fromDateInput, toDateInput].find(input => !input.checkValidity());
+    };
+    table.root.addEventListener("change", event => {
+      if (!event.target.matches("[data-voucher-date-filter]")) return;
+      validateDateFilters()?.reportValidity();
+    });
+    table.root.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing || !event.target.matches("[data-voucher-date-filter]")) return;
+      event.preventDefault();
+      const invalid = validateDateFilters();
+      if (invalid) {
+        invalid.reportValidity();
+        return;
+      }
+      if (event.target === fromDateInput) toDateInput.focus();
+      else {
+        table.render();
+        toDateInput.focus();
+      }
+    });
     table.input.setAttribute("autofocus", "");
     const modal = ui.modal({ title: `Saved ${trade ? "inventory transactions" : "vouchers"}`, content: table.root, wide: true });
     modal.dialog.addEventListener("keydown", async event => {
