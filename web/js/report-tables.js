@@ -1,0 +1,179 @@
+export const kindLabels = {
+  receipt: ['Cash receipt', 'نقد وصولی'], payment: ['Cash payment', 'نقد ادائیگی'],
+  opening: ['Opening balance', 'ابتدائی بیلنس'], journal: ['Journal voucher', 'جرنل واؤچر'],
+  transfer: ['Account transfer', 'اکاؤنٹ منتقلی'], purchase: ['Purchase', 'خریداری'],
+  'purchase-return': ['Purchase return', 'خریداری واپسی'], sale: ['Credit sale', 'ادھار فروخت'],
+  counter: ['Counter sale', 'نقد فروخت'], 'sale-return': ['Sale return', 'فروخت واپسی'],
+  'breakage-receive': ['Breakage received', 'ٹوٹا مال وصول'], 'breakage-dispatch': ['Breakage dispatched', 'ٹوٹا مال روانہ'],
+};
+
+const date = ['Date', 'تاریخ'];
+const voucher = ['Voucher no.', 'واؤچر نمبر'];
+const account = ['Account', 'کھاتہ'];
+const amount = ['Amount', 'رقم', true];
+const balance = ['Balance', 'بقایا', true];
+const received = ['Received', 'وصولی', true];
+const debit = ['Debit', 'ڈیبٹ', true];
+const credit = ['Credit', 'کریڈٹ', true];
+const total = ['Total', 'مجموعی رقم'];
+const warehouse = ['Warehouse', 'گودام'];
+const description = ['Reference / Narration', 'حوالہ / تفصیل'];
+const item = ['Item', 'آئٹم'];
+const group = ['Account group', 'کھاتہ گروپ'];
+const opening = ['Opening balance', 'ابتدائی بیلنس'];
+const closing = ['Closing balance', 'اختتامی بیلنس'];
+
+export function label(ui, [en, ur]) {
+  return `<span>${ui.escape(en)}</span>${ur ? `<bdi class="report-urdu" lang="ur" dir="rtl">${ui.escape(ur)}</bdi>` : ''}`;
+}
+
+const plain = (ui, text) => text ? `<bdi dir="auto">${ui.escape(text)}</bdi>` : '';
+const entity = (ui, row) => row ? label(ui, [row.name, row.urdu]) : '';
+const note = (ui, text) => text ? `<small class="report-cell-note" dir="auto">${ui.escape(text)}</small>` : '';
+const code = (ui, value) => `<bdi class="report-code" dir="ltr">${ui.escape(value)}</bdi>`;
+const kind = (ui, value) => label(ui, kindLabels[value]);
+const money = (ui, value) => `<bdi dir="ltr">${ui.escape(ui.money(value))}</bdi>`;
+const optionalMoney = (ui, value) => value ? money(ui, value) : '';
+const quantityFormat = new Intl.NumberFormat('en-PK', { maximumFractionDigits: 4 });
+const quantity = value => quantityFormat.format(value);
+const sum = (rows, field) => rows.reduce((total, row) => total + Math.round((row[field] ?? 0) * 10000), 0) / 10000;
+const detail = (ui, row) => plain(ui, row.reference || row.narration) + (row.reference ? note(ui, row.narration) : '');
+
+function documentNumber(ui, row, section) {
+  const text = code(ui, row.number);
+  return row.id && ui.demo.can(section)
+    ? `<button class="sp-text-link report-document-link" type="button" data-report-document="${ui.escape(row.id)}" data-report-kind="${row.kind}" data-report-section="${section}">${text}</button>`
+    : text;
+}
+
+function table(ui, columns, rows, footer) {
+  const cells = (row, tag = 'td') => row.map((cell, index) => `<${tag}${columns[index][2] ? ' class="report-number"' : ''}>${cell || '—'}</${tag}>`).join('');
+  return `<div class="table-wrap report-table-wrap"><table class="data-table report-table">
+    <thead><tr>${columns.map(col => `<th scope="col"${col[2] ? ' class="report-number"' : ''}>${label(ui, col)}</th>`).join('')}</tr></thead>
+    <tbody>${rows.length ? rows.map(row => `<tr>${cells(row)}</tr>`).join('')
+      : `<tr><td colspan="${columns.length}" class="report-empty">${label(ui, ['No records match these filters.', 'منتخب فلٹرز کے مطابق کوئی ریکارڈ نہیں۔'])}</td></tr>`}</tbody>
+    ${footer ? `<tfoot><tr>${footer.map((cell, index) => index === 0 ? `<th scope="row">${cell}</th>`
+      : `<td${columns[index][2] ? ' class="report-number"' : ''}>${cell}</td>`).join('')}</tr></tfoot>` : ''}
+  </table></div>`;
+}
+
+function summary(ui, values) {
+  return `<dl class="report-summary">${values.map(([title, value]) => `<div><dt>${label(ui, title)}</dt><dd>${value}</dd></div>`).join('')}</dl>`;
+}
+
+function cashRecoveryTable(ui, { rows }) {
+  const cash = ['Cash or bank account', 'نقد یا بینک کھاتہ'];
+  const columns = [date, voucher, ['Received from', 'وصولی کس سے'], cash, description, received];
+  const visible = rows.map(row => [ui.date(row.date), documentNumber(ui, row, 'financial'), label(ui, [row.party, row.partyUr]),
+    label(ui, [row.account, row.accountUr]) + (row.method ? `<small class="report-cell-note report-method">${label(ui, [row.method, row.methodUr])}</small>` : ''), detail(ui, row),
+    money(ui, row.amount)]);
+  const accounts = new Map();
+  for (const row of rows) {
+    if (!accounts.has(row.accountId)) accounts.set(row.accountId, { name: row.account, urdu: row.accountUr, receipts: [] });
+    accounts.get(row.accountId).receipts.push(row);
+  }
+  return summary(ui, [[['Total received', 'کل وصولی'], money(ui, sum(rows, 'amount'))]]) + table(ui, [cash, ['Receipt entries', 'وصولی کے اندراجات', true], received],
+    [...accounts.values()].map(row => [entity(ui, row), String(row.receipts.length), money(ui, sum(row.receipts, 'amount'))])) +
+    `<h3 class="report-table-title">${label(ui, ['Receipt details', 'وصولی کی تفصیل'])}</h3>` + table(ui, columns, visible);
+}
+
+function voucherTable(ui, { rows, selected }) {
+  const columns = [date, voucher, ['Voucher type / Status', 'واؤچر کی قسم / حیثیت'], ['Accounts / Item', 'کھاتے / آئٹم'], description, amount];
+  const directions = {
+    receipt: [['Received from', 'وصولی کس سے'], ['Received into', 'وصولی کا کھاتہ']],
+    payment: [['Paid to', 'ادائیگی کس کو'], ['Paid from', 'ادائیگی کا کھاتہ']],
+    journal: [debit, credit], transfer: [['From account', 'بذریعہ کھاتہ'], ['To account', 'منتقلی کا کھاتہ']],
+    opening: [item, warehouse],
+  };
+  const accountLine = (row, caption) => row ? `<div class="report-voucher-account">${caption ? `<small class="report-cell-note report-method">${label(ui, caption)}</small>` : ''}${entity(ui, row)}</div>` : '';
+  const data = rows.map(row => {
+    const isCancelled = row.status === 'cancelled';
+    const status = isCancelled ? ['Cancelled', 'منسوخ'] : ['Posted', 'درج شدہ'];
+    const openingDetails = row.quantity ? note(ui, `${quantity(row.quantity)} × ${ui.money(row.rate)}`)
+      : row.openingType ? `<small class="report-cell-note">${label(ui, row.openingType.toLowerCase() === 'credit' ? credit : debit)}</small>` : '';
+    const [first, second] = directions[row.kind];
+    return [ui.date(row.date), documentNumber(ui, row, 'financial'), kind(ui, row.kind) + `<small class="report-cell-note">${label(ui, status)}</small>`,
+      accountLine(row.first, row.kind === 'opening' && !row.second ? account : first) + accountLine(row.second, second) + openingDetails,
+      detail(ui, row) + (row.method ? `<small class="report-cell-note">${entity(ui, row.method)}</small>` : ''), money(ui, row.total)];
+  });
+  return (selected.voucher && rows.length ? summary(ui, [[['Voucher total', 'واؤچر کی کل رقم'], money(ui, sum(rows, 'total'))]]) : '') + table(ui, columns, data);
+}
+
+function ledgerTable(ui, { rows, opening: start, closing: end }) {
+  const ledgerBalance = value => money(ui, Math.abs(value)) + (value ? `<small class="report-cell-note">${label(ui, value < 0 ? credit : debit)}</small>` : '');
+  return summary(ui, [[opening, ledgerBalance(start)], [closing, ledgerBalance(end)]]) +
+    table(ui, [date, voucher, ['Description', 'تفصیل'], debit, credit, balance], rows.map(row => [
+      ui.date(row.date), code(ui, row.number), kind(ui, row.kind) + note(ui, row.narration),
+      optionalMoney(ui, row.debit), optionalMoney(ui, row.credit), ledgerBalance(row.balance),
+    ]), [label(ui, total), '', '', money(ui, sum(rows, 'debit')), money(ui, sum(rows, 'credit')), ledgerBalance(end)]);
+}
+
+function trialTable(ui, { rows, groups, options }, grouped) {
+  const names = new Map(options.group.map(row => [row.id, row]));
+  const debitTotal = sum(rows, 'debit');
+  const creditTotal = sum(rows, 'credit');
+  const headers = [['Code', 'کوڈ'], account, group, debit, credit];
+  return summary(ui, [[['Total debit', 'کل ڈیبٹ'], money(ui, debitTotal)], [['Total credit', 'کل کریڈٹ'], money(ui, creditTotal)],
+    [['Difference', 'فرق'], money(ui, debitTotal - creditTotal)]]) + (grouped
+    ? table(ui, [group, debit, credit], groups.map(row => [entity(ui, names.get(row.name)), money(ui, row.debit), money(ui, row.credit)]),
+      [label(ui, total), money(ui, debitTotal), money(ui, creditTotal)]) + `<h3 class="report-table-title">${label(ui, ['Account balances', 'کھاتوں کے بقایا جات'])}</h3>` : '') +
+    table(ui, headers, rows.map(row => [code(ui, row.code), entity(ui, row), entity(ui, names.get(row.group)), optionalMoney(ui, row.debit), optionalMoney(ui, row.credit)]),
+      [label(ui, total), '', '', money(ui, debitTotal), money(ui, creditTotal)]);
+}
+
+function profitTable(ui, data) {
+  const titles = {
+    sales: ['Total sales', 'کل فروخت'], salesReturns: ['Sales returns', 'فروخت واپسی'], netSales: ['Net sales', 'خالص فروخت'],
+    costOfGoodsSold: ['Cost of goods sold', 'فروخت شدہ مال کی لاگت'], grossProfit: ['Gross profit', 'مجموعی منافع'],
+    operatingExpenses: ['Operating expenses', 'کاروباری اخراجات'], otherIncome: ['Other income', 'دیگر آمدنی'], netProfit: ['Net profit / loss', 'خالص نفع / نقصان'],
+  };
+  const rows = Object.entries(titles).filter(([key]) => key !== 'netProfit').map(([key, title]) => [label(ui, title), money(ui, data[key])]);
+  return table(ui, [['Income and expenses', 'آمدنی اور اخراجات'], amount], rows, [label(ui, titles.netProfit), money(ui, data.netProfit)]);
+}
+
+function stockTable(ui, { rows }, valued) {
+  const columns = [item, ['Unit', 'اکائی'], ['Usable stock', 'قابل استعمال اسٹاک', true], ['Damaged stock', 'خراب اسٹاک', true]];
+  const valuedColumns = [['Usable value', 'قابل استعمال مالیت', true], ['Damaged value', 'خراب مال کی مالیت', true]];
+  const data = rows.map(row => [entity(ui, row) + note(ui, row.code), entity(ui, row.unitLabel), quantity(row.quantity), quantity(row.damaged),
+    ...(valued ? [money(ui, row.value), money(ui, row.damagedValue)] : [])]);
+  return valued ? table(ui, [...columns, ...valuedColumns], data, [label(ui, total), '', '', '', money(ui, sum(rows, 'value')), money(ui, sum(rows, 'damagedValue'))])
+    : table(ui, columns, data);
+}
+
+function itemTable(ui, data) {
+  const columns = [date, voucher, ['Movement', 'اندراج کی قسم'], warehouse, ['In', 'آمد', true], ['Out', 'اخراج', true], ['Stock balance', 'باقی اسٹاک', true]];
+  return summary(ui, [[['Opening stock', 'ابتدائی اسٹاک'], quantity(data.opening)], [['Closing stock', 'اختتامی اسٹاک'], quantity(data.closing)]]) +
+    table(ui, columns, data.rows.map(row => [ui.date(row.date), code(ui, row.number), kind(ui, row.kind), entity(ui, row.location),
+      row.quantity > 0 ? quantity(row.quantity) : '', row.quantity < 0 ? quantity(-row.quantity) : '', quantity(row.balance)]));
+}
+
+function tradeTable(ui, { rows }, purchase) {
+  const returnKind = purchase ? 'purchase-return' : 'sale-return';
+  const returned = sum(rows.filter(row => row.kind === returnKind), 'total');
+  const gross = sum(rows.filter(row => row.kind !== returnKind), 'total');
+  const columns = [['Date / Document', 'تاریخ / دستاویز'], [purchase ? 'Supplier / Warehouse' : 'Customer / Warehouse', purchase ? 'سپلائر / گودام' : 'گاہک / گودام'],
+    ['Items · Qty × Rate', 'آئٹم · مقدار × نرخ'], ['Invoice total', 'بل کی کل رقم', true], ['Settled', 'ادا شدہ', true], balance];
+  return summary(ui, [
+    [purchase ? ['Purchases', 'خریداری'] : ['Sales', 'فروخت'], money(ui, gross)], [['Returns', 'واپسی'], money(ui, returned)],
+    [purchase ? ['Net purchases', 'خالص خریداری'] : ['Net sales', 'خالص فروخت'], money(ui, gross - returned)],
+  ]) + table(ui, columns, rows.map(row => [ui.date(row.date) + `<div>${documentNumber(ui, row, 'inventory')}${kind(ui, row.kind)}</div>`,
+    entity(ui, row.party) + (row.location ? `<small class="report-cell-note">${entity(ui, row.location)}</small>` : ''),
+    `<ul class="report-items">${row.lines.map(line => `<li>${entity(ui, line.item)}${note(ui, `${quantity(line.quantity)} × ${ui.money(line.rate)}`)}
+      <small class="report-cell-note">${label(ui, ['Line total', 'آئٹم کی کل رقم'])} ${money(ui, line.total)}</small></li>`).join('')}</ul>`,
+    money(ui, row.total), money(ui, row.paid), money(ui, row.balance),
+  ]));
+}
+
+export const reportTables = {
+  'voucher-printing': voucherTable,
+  'cash-recovery': cashRecoveryTable,
+  'account-ledger': ledgerTable,
+  'trial-balance': (ui, data) => trialTable(ui, data, false),
+  'sub-trial-balance': (ui, data) => trialTable(ui, data, true),
+  'profit-loss': profitTable,
+  'stock-summary': (ui, data) => stockTable(ui, data, false),
+  'stock-value': (ui, data) => stockTable(ui, data, true),
+  'item-ledger': itemTable,
+  'purchase-details': (ui, data) => tradeTable(ui, data, true),
+  'sale-details': (ui, data) => tradeTable(ui, data, false),
+};

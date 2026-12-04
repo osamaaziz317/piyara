@@ -1,0 +1,97 @@
+.cash-filters { display: grid; grid-template-columns: repeat(2, minmax(140px, 1fr)) minmax(210px, 1.65fr) minmax(170px, 1.25fr); gap: 12px; padding: 14px 18px; }
+.cash-filters :is(input, select) { width: 100%; }
+.cash-actions { display: flex; justify-content: space-between; gap: 10px; width: 100%; max-width: 816px; margin-inline: auto; }
+.cash-preview { min-width: 0; overflow-x: auto; }
+
+.cash-sheet {
+  --cash-red: #790a0f;
+  --cash-border: #9b5a5c;
+  --cash-rule: #2c2c2c;
+  direction: ltr;
+  width: 816px;
+  min-height: 1056px;
+  margin-inline: auto;
+  padding: 0 28px 64px 46px;
+  color: #101010;
+  background: #fff;
+  font: 11px/1.2 Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.cash-sheet + .cash-sheet { margin-top: 18px; }
+.cash-sheet [lang="ur"] { font-family: "Ledger Nastaliq", var(--urdu); }
+.cash-measure { position: fixed; inset: 0 auto auto 0; visibility: hidden; pointer-events: none; }
+.cash-header { position: relative; display: grid; grid-template-rows: auto auto 1fr; min-height: 116px; text-align: center; }
+.cash-company {
+  max-width: 61%;
+  margin: 0 auto;
+  padding-top: 25px;
+  color: var(--cash-red);
+  font: 700 18px/1.18 "Times New Roman", serif;
+  letter-spacing: -.25px;
+  overflow-wrap: anywhere;
+}
+
+.cash-title { margin-top: 3px; font-size: 19px; line-height: 1.7; font-weight: 600; }
+.cash-page-info { position: absolute; top: 21px; right: 10px; min-width: 101px; font-size: 10px; }
+.cash-page-info p + p { margin-top: 11px; }
+.cash-day { display: flex; gap: 25px; align-items: center; justify-self: end; align-self: end; margin: 0 8px 2px 0; }
+.cash-day strong { color: var(--cash-red); text-decoration: underline; font-size: 15px; font-weight: 800; }
+.cash-day span { font-size: 15px; line-height: 1.65; font-weight: 650; }
+
+.cash-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 6px; }
+.cash-table { width: 100%; table-layout: fixed; border-collapse: collapse; border: 1px solid var(--cash-border); }
+.cash-amount-col { width: 24%; }
+.cash-voucher-col { width: 23%; }
+.cash-table thead { border-bottom: 1px solid var(--cash-border); }
+.cash-table thead tr { height: 25px; }
+.cash-table th { padding: 0 10px 0 0; font-size: 14px; line-height: 1.5; font-weight: 650; text-align: right; }
+.cash-table th:first-child { padding: 0; text-align: center; }
+.cash-table th:nth-child(2) { text-align: right; transform: translateX(22px); }
+.cash-table tbody tr { height: 28px; }
+.cash-table td { padding: 2px 1px; border-bottom: 1px solid var(--cash-rule); vertical-align: middle; overflow-wrap: anywhere; }
+.cash-table tbody:last-child tr:last-child td { border-bottom-color: var(--cash-border); }
+.cash-table .cash-opening { height: 30px; }
+.cash-table .cash-opening td { padding: 0 2px; text-align: left; }
+.cash-opening strong { display: inline-block; width: 24%; padding-right: 1px; color: var(--cash-red); text-align: right; font-size: 12px; font-weight: 800; }
+.cash-opening span { margin-left: 9px; font-size: 13px; font-weight: 650; }
+.cash-amount { border-right: 1px solid var(--cash-rule); text-align: center; }
+.cash-party { text-align: right; font: 13px/1.4 "Times New Roman", serif; }
+.cash-party bdi { display: block; }
+.cash-party [lang="ur"] { line-height: 1.55; }
+
+.cash-voucher {
+  display: inline-grid;
+  grid-template-columns: minmax(23px, auto) auto;
+  gap: 6px;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 0 0 2px;
+  border: 0;
+  color: inherit;
+  background: none;
+  text-align: center;
+  line-height: 1.2;
+}
+
+button.cash-voucher:hover { text-decoration: underline; }
+.cash-totals { padding-top: 12px; }
+.cash-total-line { display: flex; align-items: flex-start; gap: 7px; }
+.cash-total-line strong { width: 26%; padding: 2px 1px 0; border-top: 1px solid #555; text-align: center; font-size: 12px; font-weight: 800; overflow-wrap: anywhere; }
+.cash-total-line span { font-size: 14px; line-height: 1.5; font-weight: 650; }
+.cash-closing { margin-top: 8px; }
+.cash-closing strong { color: var(--cash-red); border-top-color: var(--cash-border); font-size: 15px; }
+
+@media (max-width: 1060px) { .cash-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .cash-filters { grid-template-columns: 1fr; } }
+
+@page cash-statement { size: letter; margin: 0; }
+
+@media print {
+  .cash-statement-view { display: block; }
+  .cash-preview { overflow: visible; }
+  .cash-sheet { page: cash-statement; margin-inline: 0; break-after: page; print-color-adjust: exact; }
+  .cash-sheet + .cash-sheet { margin-top: 0; }
+  .cash-sheet:last-child { break-after: auto; }
+  .cash-table tr { break-inside: avoid; }
+}
