@@ -46,6 +46,23 @@ function readStorage(storage, key) {
   return globalThis[storage]?.getItem(key) ?? fallbacks[storage].get(key) ?? null;
 }
 
+function normalizeFinancialDocumentNumbers(data) {
+  const candidates = data.documents.map((doc) => {
+    if (DOCUMENT_TYPES[doc.kind]?.section !== 'financial' || typeof doc.number !== 'string') return doc.number;
+    return doc.number.replace(/-(\d+)$/, (_, sequence) => `-${sequence.replace(/^0+(?=\d)/, '')}`);
+  });
+  const counts = new Map();
+  for (const number of candidates) counts.set(lower(number), (counts.get(lower(number)) || 0) + 1);
+  let changed = false;
+  data.documents.forEach((doc, index) => {
+    if (candidates[index] !== doc.number && counts.get(lower(candidates[index])) === 1) {
+      doc.number = candidates[index];
+      changed = true;
+    }
+  });
+  return changed;
+}
+
 function writeStorage(storage, key, value) {
   if (globalThis[storage]) {
     if (value === null) globalThis[storage].removeItem(key);
@@ -58,9 +75,10 @@ function writeStorage(storage, key, value) {
 }
 
 function put(clientId, data, book) {
+  const numbersChanged = normalizeFinancialDocumentNumbers(data);
   const raw = JSON.stringify(data);
   writeStorage('localStorage', `${STORAGE_PREFIX}:${clientId}`, raw);
-  const entry = { raw, data, book };
+  const entry = { raw, data, book: numbersChanged ? undefined : book };
   cache.set(clientId, entry);
   return entry;
 }
@@ -73,6 +91,7 @@ function store(clientId) {
   const cached = cache.get(clientId);
   if (cached?.raw === raw) return cached;
   const data = JSON.parse(raw);
+  if (normalizeFinancialDocumentNumbers(data)) return put(clientId, data);
   const entry = { raw, data, book: undefined };
   cache.set(clientId, entry);
   return entry;
@@ -217,11 +236,13 @@ function draftNumber(data, kind) {
   const prefix = data.settings.numbering[kind] || definition.prefix;
   const taken = new Set(data.documents.map(({ number }) => lower(number)));
   let sequence = data.sequences[kind] || 0;
-  const width = kind === 'receipt' || kind === 'payment' ? 4 : 5;
   let number;
   do {
     sequence += 1;
-    number = `${prefix}-${String(sequence).padStart(width, '0')}`;
+    const formattedSequence = definition.section === 'financial'
+      ? String(sequence)
+      : String(sequence).padStart(5, '0');
+    number = `${prefix}-${formattedSequence}`;
   } while (taken.has(lower(number)));
   return { sequence, number };
 }

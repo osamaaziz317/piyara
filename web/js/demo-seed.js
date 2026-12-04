@@ -180,8 +180,11 @@ export function seed(client) {
   function add(kind, date, data) {
     const sequence = (sequences[kind] || 0) + 1;
     sequences[kind] = sequence;
+    const formattedSequence = DOCUMENT_TYPES[kind].section === 'financial'
+      ? String(sequence)
+      : String(sequence).padStart(5, '0');
     const row = {
-      ...data, id: `sample-${kind}-${sequence}`, number: `${settings.numbering[kind]}-${String(sequence).padStart(5, '0')}`,
+      ...data, id: `sample-${kind}-${sequence}`, number: `${settings.numbering[kind]}-${formattedSequence}`,
       kind, date, order: documents.length + 1, status: 'posted', valuation: settings.stockValuation,
       precision: settings.decimalPrecision, breakageTreatment: settings.breakageTreatment,
     };
