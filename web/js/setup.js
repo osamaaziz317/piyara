@@ -1,6 +1,7 @@
 import { validateNewPassword } from './credentials.js';
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from './demo.js';
 import { emptyRow, options, secondaryPage } from './secondary-components.js';
+import { formatGroupedNumber, parseGroupedNumber } from './ui.js';
 
 const numberingFields = [
   ['receipt', 'Cash receipt', 'CRV'], ['payment', 'Cash payment', 'CPV'],
@@ -169,7 +170,7 @@ function renderSettings(ui) {
       ${selectField(ui, 'invoiceFormat', 'Invoice format', [['standard', 'Standard'], ['compact', 'Compact']], settings.invoiceFormat)}
       ${textField(ui, 'currency', 'Currency code', settings.currency, 'required minlength="3" maxlength="3" pattern="[A-Za-z]{3}" placeholder="PKR"')}
       ${textField(ui, 'decimalPrecision', 'Decimal precision', settings.decimalPrecision, 'required type="number" min="0" max="4" step="1"')}
-      ${textField(ui, 'creditLimit', 'Default credit limit', settings.creditLimit, 'required type="number" min="0" step="0.0001"')}
+      ${textField(ui, 'creditLimit', 'Default credit limit', formatGroupedNumber(settings.creditLimit), 'required type="text" inputmode="decimal" data-money-input data-money-min="0" data-money-step="0.0001"')}
       ${textField(ui, 'paymentTerms', 'Default payment terms (days)', settings.paymentTerms, 'required type="number" min="0" max="3650" step="1"')}
     </div>`)}
     ${formPanel('Document numbering', `<div class="form-grid sp-form-grid sp-prefix-grid">
@@ -188,7 +189,7 @@ function renderSettings(ui) {
       stockValuation: values.get('stockValuation'), breakageTreatment: values.get('breakageTreatment'),
       salePriceDefault: values.get('salePriceDefault'), purchasePriceDefault: values.get('purchasePriceDefault'),
       invoiceFormat: values.get('invoiceFormat'), negativeStock: values.has('negativeStock'),
-      decimalPrecision: Number(values.get('decimalPrecision')), creditLimit: Number(values.get('creditLimit')),
+      decimalPrecision: Number(values.get('decimalPrecision')), creditLimit: Number(parseGroupedNumber(values.get('creditLimit'))),
       paymentTerms: Number(values.get('paymentTerms')),
     });
     complete(ui, 'Business settings saved.');

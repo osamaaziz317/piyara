@@ -3,6 +3,7 @@ import {
   bilingual, button, enterAdvance, errors, field, findMatch, icon, listTable,
   makePage, optionList, printRecord, textInput, urdu
 } from "./entry-ui.js";
+import { formatGroupedNumber, parseGroupedNumber } from "./ui.js";
 
 export const masterGroups = [
   {
@@ -46,7 +47,7 @@ function controlsFor(ui, kind, record = {}) {
   const step = Math.pow(10, -Number(settings.decimalPrecision ?? 2));
   const input = (label, name, options = {}) => ({
     name, label, ...options,
-    html: textInput(name, record[name] ?? options.value, ui,
+    html: textInput(name, options.moneyInput ? formatGroupedNumber(record[name] ?? options.value) : record[name] ?? options.value, ui,
       `data-enter ${options.required ? "required" : ""} ${options.extra || ""}`)
   });
   const select = (label, name, options, extra = {}) => ({
@@ -58,7 +59,7 @@ function controlsFor(ui, kind, record = {}) {
     html: `<textarea rows="2" name="${name}" data-enter maxlength="500">${ui.escape(record[name] ?? "")}</textarea>`
   });
   const money = (label, name, value = 0) => input(label, name, {
-    value, number: true, extra: `type="number" min="0" step="${step}" inputmode="decimal"`
+    value, number: true, moneyInput: true, extra: `type="text" inputmode="decimal" data-money-input data-money-min="0" data-money-step="${step}"`
   });
   const quantity = (label, name) => input(label, name, {
     value: 0, number: true, extra: 'type="number" min="0" step="1" inputmode="numeric"'
@@ -110,8 +111,8 @@ function controlsFor(ui, kind, record = {}) {
       name, nameUrdu,
       select("Category", "category", lookup(ui, "categories", record.category), { required: true }),
       select("Unit", "unit", lookup(ui, "units", record.unit), { required: true }),
-      input("Purchase price", "purchasePrice", { value: 0, number: true, extra: 'type="number" min="0" step="1" inputmode="numeric"' }),
-      input("Sale price", "salePrice", { value: 0, number: true, extra: 'type="number" min="0" step="1" inputmode="numeric"' }),
+      money("Purchase price", "purchasePrice"),
+      money("Sale price", "salePrice"),
       quantity("Opening stock", "openingStock"), quantity("Minimum stock level", "minimumStock"),
       input("Barcode (optional)", "barcode", { extra: 'maxlength="60"' }), status,
       notes("Description", "description")
@@ -352,6 +353,8 @@ export function renderMaster(kind, ui) {
         if (attr.name === "paymentTerms") {
           values.paymentTerms = values.paymentTermsMode === "none" ? null : Number(values.paymentTerms);
           delete values.paymentTermsMode;
+        } else if (attr.moneyInput) {
+          values[attr.name] = Number(parseGroupedNumber(values[attr.name]));
         } else {
           values[attr.name] = attr.number ? Number(values[attr.name]) : values[attr.name]?.trim();
         }
@@ -369,7 +372,9 @@ export function renderMaster(kind, ui) {
       }
     }
 
-    const values = () => JSON.stringify([...new FormData(content)]);
+    const values = () => JSON.stringify([...new FormData(content)].map(([name, value]) => [
+      name, content.elements.namedItem(name)?.matches?.("[data-money-input]") ? parseGroupedNumber(value) : value
+    ]));
     const original = view ? null : values();
     async function closeEditor() {
       if (!view && original !== values()) {
@@ -392,7 +397,7 @@ export function renderMaster(kind, ui) {
       save
     };
     content.addEventListener("click", event => {
-      if (!view && event.target.matches('input[type="number"]')) event.target.select();
+      if (!view && event.target.matches('input[type="number"], input[data-money-input]')) event.target.select();
       const control = event.target.closest("[data-action]");
       actions[control?.dataset.action]?.(control);
     });
@@ -400,7 +405,7 @@ export function renderMaster(kind, ui) {
       content.addEventListener("submit", event => { event.preventDefault(); save(); });
       content.addEventListener("keydown", event => enterAdvance(event, content, save));
       content.addEventListener("focusin", event => {
-        if (event.target.matches('input[type="number"]')) event.target.select();
+        if (event.target.matches('input[type="number"], input[data-money-input]')) event.target.select();
       });
       content.addEventListener("change", event => {
         if (event.target.name !== "paymentTermsMode") return;

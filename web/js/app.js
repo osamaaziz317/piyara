@@ -1,11 +1,11 @@
 import {demo, MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH} from './demo.js';
 import {voucherLines} from './demo-accounting.js';
-import {date, money, today, escape, element, icon, mark, modal, confirm, toast, feedbackSound, formatDateInput, parseDateInput} from './ui.js';
+import {date, money, today, escape, element, icon, mark, modal, confirm, toast, feedbackSound, formatDateInput, parseDateInput, formatGroupedNumber, parseGroupedNumber} from './ui.js';
 import {documentRoute, renderDashboard, typeLabel} from './dashboard.js';
 import {renderEntries} from './entries.js';
 import {renderSecondary} from './secondary.js';
 
-const dateInputSelector = 'input[name="date"], input[data-date-filter], input[data-voucher-date-filter], input[placeholder="DD-MM-YYYY"], input[placeholder="dd-mm-yyyy"]';
+const dateInputSelector = 'input[type="date"], input[name="date"], input[name="from"], input[name="to"], input[data-date-filter], input[data-voucher-date-filter], input[placeholder="DD-MM-YYYY"], input[placeholder="dd-mm-yyyy"]';
 function normalizeDateField(event) {
   const input = event.target;
   if (!(input instanceof HTMLInputElement) || !input.matches(dateInputSelector)) return;
@@ -13,9 +13,50 @@ function normalizeDateField(event) {
   const parsed = parseDateInput(input.value);
   if (parsed) input.value = formatDateInput(parsed);
 }
+document.addEventListener('input', normalizeDateField, true);
 document.addEventListener('keydown', normalizeDateField, true);
 document.addEventListener('change', normalizeDateField, true);
 document.addEventListener('focusout', normalizeDateField, true);
+
+function validateMoneyInput(input) {
+  const raw = parseGroupedNumber(input.value);
+  let message = '';
+  if (raw && !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw)) {
+    message = 'Enter a valid amount using digits and an optional decimal point.';
+  } else if (raw) {
+    const value = Number(raw);
+    const min = input.dataset.moneyMin;
+    const max = input.dataset.moneyMax;
+    const step = input.dataset.moneyStep;
+    if (!Number.isFinite(value)) message = 'Enter a valid amount.';
+    else if (min !== undefined && min !== '' && value < Number(min)) message = `Amount must be at least ${min}.`;
+    else if (max !== undefined && max !== '' && value > Number(max)) message = `Amount must be no more than ${max}.`;
+    else if (step && step !== 'any' && Math.abs((value - Number(min || 0)) / Number(step) - Math.round((value - Number(min || 0)) / Number(step))) > 1e-8) {
+      message = `Amount must use increments of ${step}.`;
+    }
+  }
+  input.setCustomValidity(message);
+}
+
+document.addEventListener('focusin', event => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || !input.matches('[data-money-input]')) return;
+  const start = input.value.slice(0, input.selectionStart ?? 0).replace(/,/g, '').length;
+  const end = input.value.slice(0, input.selectionEnd ?? 0).replace(/,/g, '').length;
+  input.value = parseGroupedNumber(input.value);
+  input.setSelectionRange(start, end);
+  validateMoneyInput(input);
+}, true);
+document.addEventListener('input', event => {
+  const input = event.target;
+  if (input instanceof HTMLInputElement && input.matches('[data-money-input]')) validateMoneyInput(input);
+}, true);
+document.addEventListener('focusout', event => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || !input.matches('[data-money-input]')) return;
+  validateMoneyInput(input);
+  if (!input.validationMessage && input.value.trim()) input.value = formatGroupedNumber(input.value);
+}, true);
 
 const groups = [
   {id: 'dashboard', title: 'Dashboard', symbol: 'dashboard'},

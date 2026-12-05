@@ -82,6 +82,19 @@ export function money(value, currency = 'PKR', precision = 2) {
   }).format(Number(value) || 0);
 }
 
+export function parseGroupedNumber(value) {
+  return String(value ?? '').replace(/,/g, '').trim();
+}
+
+export function formatGroupedNumber(value) {
+  const raw = parseGroupedNumber(value);
+  if (!raw) return '';
+  const match = /^(\d*)(?:\.(\d*))?$/.exec(raw);
+  if (!match || (!match[1] && !match[2])) return raw;
+  const integer = (match[1] || '0').replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${integer}${match[2] ? `.${match[2]}` : ''}`;
+}
+
 export function today() {
   const formatter = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Karachi', year: 'numeric', month:'2-digit', day:'2-digit'});
   const parts = Object.fromEntries(formatter.formatToParts(new Date()).map(({type, value}) => [type, value]));
@@ -104,12 +117,12 @@ export function formatDateInput(value) {
 
 export function parseDateInput(value) {
   const raw = String(value ?? '').trim();
-  const shorthand = /^\d{6}$/.test(raw);
-  const match = shorthand ? null : /^(\d{2})-(\d{2})-(\d{4})$/.exec(raw);
-  if (!shorthand && !match) return '';
-  const day = shorthand ? raw.slice(0, 2) : match[1];
-  const month = shorthand ? raw.slice(2, 4) : match[2];
-  const year = shorthand ? `20${raw.slice(4, 6)}` : match[3];
+  const match = /^(\d{2})(\d{2})(\d{2}|\d{4})$/.exec(raw)
+    || /^(\d{2})-(\d{2})-(\d{2}|\d{4})$/.exec(raw)
+    || /^(\d{2})(\d{2})-(\d{2}|\d{4})$/.exec(raw);
+  if (!match) return '';
+  const [, day, month, yearPart] = match;
+  const year = yearPart.length === 2 ? `20${yearPart}` : yearPart;
   const parsed = new Date(0);
   parsed.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
   parsed.setUTCHours(0, 0, 0, 0);

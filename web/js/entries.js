@@ -1,7 +1,7 @@
 import { calculateDocumentTotals } from "./demo.js";
 import { voucherLines, voucherLineTotal } from "./demo-accounting.js";
 import { masterDefinitions, masterGroups, renderMaster } from "./masters.js";
-import { feedbackSound, formatDateInput, parseDateInput } from "./ui.js";
+import { feedbackSound, formatDateInput, parseDateInput, formatGroupedNumber, parseGroupedNumber } from "./ui.js";
 import {
   bilingual, button, enterAdvance, errors, field, findMatch, icon, listTable, makePage,
   optionList, printRecord, setupPicker, tabFields, textInput, urdu
@@ -36,17 +36,13 @@ function formatEntryDate(value) {
 }
 
 function parseEntryDate(value) {
-  const raw = String(value ?? "");
-  const shorthand = /^\d{6}$/.test(raw);
-  if (!shorthand) return parseDateInput(raw);
-  const formatted = `${raw.slice(0, 2)}-${raw.slice(2, 4)}-20${raw.slice(4, 6)}`;
-  return parseDateInput(formatted);
+  return parseDateInput(value);
 }
 
 function entryDateError(value, today) {
   if (!value) return "";
   const parsed = parseEntryDate(value);
-  if (!parsed) return "Enter a valid date in DD-MM-YYYY format or six-digit DDMMYY format.";
+  if (!parsed) return "Enter a valid date as DD-MM-YYYY, DD-MM-YY, DDMMYY, or DDMM-YY.";
   if (parsed > today) return "Date cannot be later than today.";
   return "";
 }
@@ -82,16 +78,19 @@ function catalog(route, ui) {
   return page;
 }
 
-function entryField(ui, label, name, value, { type = "text", step, min, max, required = false, wide = false, hint = "", readOnly = false, inputmode } = {}) {
+function entryField(ui, label, name, value, { type = "text", step, min, max, required = false, wide = false, hint = "", readOnly = false, inputmode, moneyInput = false } = {}) {
   const numeric = type === "number";
   const date = type === "date";
+  const money = numeric && moneyInput;
   const hintId = hint ? `entry-hint-${++nextFieldId}` : "";
   const a11yHint = hint ? `aria-describedby="${hintId}"` : "";
-  const extra = `type="${date ? "text" : type}" data-enter ${required ? "required" : ""} ${readOnly ? "readonly" : ""} ${a11yHint}
-    ${numeric ? `inputmode="${inputmode ?? "decimal"}" step="${step ?? 0.01}" min="${min ?? 0}"${max != null ? ` max="${max}"` : ""}`
+  const extra = `type="${date || money ? "text" : type}" data-enter ${required ? "required" : ""} ${readOnly ? "readonly" : ""} ${a11yHint}
+    ${money ? `data-money-input inputmode="decimal" ${min != null ? `data-money-min="${min}"` : ""} ${step != null ? `data-money-step="${step}"` : ""}${max != null ? `data-money-max="${max}"` : ""}`
+      : numeric ? `inputmode="${inputmode ?? "decimal"}" step="${step ?? 0.01}" min="${min ?? 0}"${max != null ? ` max="${max}"` : ""}`
       : date ? 'inputmode="numeric" maxlength="10" placeholder="dd-mm-yyyy" autocomplete="off"'
         : 'maxlength="100" dir="auto"'}`;
-  return field(label, `${textInput(name, value, ui, extra)}${hint ? `<small id="${hintId}" class="entry-field-hint">${hint}</small>` : ""}`, { required, wide });
+  const initialValue = money ? formatGroupedNumber(value) : value;
+  return field(label, `${textInput(name, initialValue, ui, extra)}${hint ? `<small id="${hintId}" class="entry-field-hint">${hint}</small>` : ""}`, { required, wide });
 }
 
 function noteField(ui, value) {
@@ -133,7 +132,7 @@ function openingFields(ui, type, record, step) {
       lookupControl(ui, "Item", "itemId", record.itemId, rowsFor(ui, "items", record.itemId), { required: true }),
       lookupControl(ui, "Warehouse", "warehouseId", record.warehouseId, rowsFor(ui, "warehouses", record.warehouseId), { required: true }),
       entryField(ui, "Opening quantity", "quantity", record.quantity ?? "", { type: "number", step: 0.0001, min: 0.0001, required: true }),
-      entryField(ui, "Opening rate", "rate", record.rate ?? "", { type: "number", step: 0.0001, required: true })
+      entryField(ui, "Opening rate", "rate", record.rate ?? "", { type: "number", step: 0.0001, moneyInput: true, required: true })
     ].join("");
   }
   return [
@@ -142,7 +141,7 @@ function openingFields(ui, type, record, step) {
       ["Debit", "Credit"].map(value => ({ id: value, name: value })),
       record.openingType ? (String(record.openingType).toLowerCase() === "credit" ? "Credit" : "Debit") : (type === "Supplier" ? "Credit" : "Debit"), ui
     )}</select>`, { required: true }),
-    entryField(ui, "Opening amount", "amount", record.amount ?? "", { type: "number", step, min: step, required: true })
+    entryField(ui, "Opening amount", "amount", record.amount ?? "", { type: "number", step, min: step, moneyInput: true, required: true })
   ].join("");
 }
 
@@ -150,7 +149,7 @@ function journalFields(ui, kind, record, step) {
   const lookup = (label, name, collection, { required = true, placeholder } = {}) => lookupControl(
     ui, label, name, record[name], rowsFor(ui, collection, record[name]), { required, placeholder }
   );
-  const amount = entryField(ui, "Amount", "amount", record.amount ?? "", { type: "number", step, min: step, required: true });
+  const amount = entryField(ui, "Amount", "amount", record.amount ?? "", { type: "number", step, min: step, moneyInput: true, required: true });
   const reference = entryField(ui, "Reference number", "reference", record.reference, {
     hint: kind === "receipt" ? "Use the invoice number to apply this receipt to a specific invoice." : ""
   });
@@ -490,13 +489,13 @@ function renderDocument(section, kind, ui) {
       <section class="card entry-form-card entry-totals-card">
         <div class="entry-form-grid form-grid entry-settlement">
           ${trade.payment ? lookup("Cash or bank account", "cashId", "settlement", currentCash) : ""}
-          ${trade.payment ? entryField(ui, trade.payment, "paid", record.paid ?? 0, { type: "number", step: 1 }) : ""}
+          ${trade.payment ? entryField(ui, trade.payment, "paid", record.paid ?? 0, { type: "number", step: 1, moneyInput: true }) : ""}
           ${noteField(ui, record.narration)}
           <p class="inline-error entry-field-wide" data-calculation-error role="alert" hidden></p>
         </div>
         <div class="entry-totals">
           <div><span>Subtotal</span><strong data-total="subtotal"></strong></div>
-          ${trade.damaged ? "" : `<div><label class="entry-totals-input"><span>Invoice discount</span>${textInput("discount", record.discount ?? 0, ui, 'type="number" min="0" step="1" data-enter inputmode="decimal"')}</label></div>
+          ${trade.damaged ? "" : `<div><label class="entry-totals-input"><span>Invoice discount</span>${textInput("discount", formatGroupedNumber(record.discount ?? 0), ui, 'type="text" data-money-input data-money-min="0" data-money-step="1" data-enter inputmode="decimal"')}</label></div>
           <div><span>Line discounts</span><strong data-total="lineDiscount"></strong></div>
           <div><span>Tax</span><strong data-total="tax"></strong></div>`}
           <div class="entry-grand-total"><span>Grand total</span><strong data-total="total"></strong></div>
@@ -532,8 +531,8 @@ function renderDocument(section, kind, ui) {
 
     const get = name => form.elements.namedItem(name);
     const normalizeDateInput = input => {
-      const shorthandDate = /^\d{6}$/.test(input.value) ? parseEntryDate(input.value) : "";
-      if (shorthandDate) input.value = formatEntryDate(shorthandDate);
+      const parsed = parseEntryDate(input.value);
+      if (parsed) input.value = formatEntryDate(parsed);
       input.setCustomValidity(entryDateError(input.value, ui.today()));
     };
     normalizeDateInput(get("date"));
@@ -576,7 +575,7 @@ function renderDocument(section, kind, ui) {
           setSelection(wrapper, row);
           if (name === "partyId" && kind === "sale") get("terms").value = row.paymentTerms ?? "";
           if (kind === "opening" && name === "itemId") {
-            rowFields.querySelector('[name="rate"]').value = row.purchasePrice || 0;
+            rowFields.querySelector('[name="rate"]').value = formatGroupedNumber(row.purchasePrice || 0);
             updateTotals();
           }
           trackDraft();
@@ -594,13 +593,16 @@ function renderDocument(section, kind, ui) {
         const value = name => row.querySelector(`[data-line-input="${name}"]`)?.value ?? "";
         return {
           itemId: row.dataset.itemId || "",
-          quantity: Number(value("quantity")), rate: Number(value("rate")),
-          discount: Number(value("discount")), tax: Number(value("tax"))
+          quantity: Number(value("quantity")),
+          rate: Number(parseGroupedNumber(value("rate"))),
+          discount: Number(parseGroupedNumber(value("discount"))), tax: Number(value("tax"))
         };
       }).filter(row => row.itemId);
     }
 
-    const rowValues = row => Object.fromEntries([...row.querySelectorAll("[name]")].map(input => [input.name, input.value]));
+    const rowValues = row => Object.fromEntries([...row.querySelectorAll("[name]")].map(input => [
+      input.name, input.matches("[data-money-input]") ? parseGroupedNumber(input.value) : input.value
+    ]));
     const emptyVoucherRow = row => !row.hasAttribute("data-saved-line") &&
       ![...row.querySelectorAll('input[type="number"]')].some(input => input.validity.badInput) &&
       JSON.stringify(rowValues(row)) === row.dataset.initialValues;
@@ -626,16 +628,16 @@ function renderDocument(section, kind, ui) {
       let sums;
       const issue = form.querySelector("[data-calculation-error]");
       try {
-        sums = calculateDocumentTotals({ lines: lineRows(), discount: Number(get("discount")?.value || 0) }, precision);
+        sums = calculateDocumentTotals({ lines: lineRows(), discount: Number(parseGroupedNumber(get("discount")?.value || 0)) }, precision);
         errors(issue, "");
       } catch (error) {
         errors(issue, error.message);
         sums = { subtotal: 0, lineDiscount: 0, tax: 0, total: 0, lines: [] };
       }
       const paidControl = get("paid");
-      if (kind === "counter" && !paidControl.dataset.manual) paidControl.value = sums.total.toFixed(precision);
+      if (kind === "counter" && !paidControl.dataset.manual) paidControl.value = formatGroupedNumber(sums.total.toFixed(precision));
       for (const name of ["subtotal", "lineDiscount", "tax", "total"]) setTotal(name, sums[name]);
-      setTotal("balance", Math.max(0, sums.total - Number(paidControl?.value || 0)));
+      setTotal("balance", Math.max(0, sums.total - Number(parseGroupedNumber(paidControl?.value || 0))));
       let index = 0;
       for (const row of selectLines()) {
         const totalCell = row.querySelector("[data-line-total]");
@@ -664,9 +666,15 @@ function renderDocument(section, kind, ui) {
       const row = document.createElement("tr");
       row.dataset.itemId = line.itemId || "";
       const label = item ? bilingual(item, ui) : '<span class="muted">Search items</span>';
-      const valueInput = (key, placeholder, step, min = 0, max, required = false) => `
-        <input type="number" inputmode="${["quantity", "rate"].includes(key) ? "numeric" : "decimal"}" data-enter data-line-input="${key}" aria-label="${placeholder}" min="${min}" step="${step}" ${max != null ? `max="${max}"` : ""} ${required ? "required" : ""} ${selected ? "" : "disabled"}
-          value="${ui.escape(line[key] ?? "")}" placeholder="${placeholder === "Quantity" ? "0" : "0.00"}">`;
+      const valueInput = (key, placeholder, step, min = 0, max, required = false) => {
+        const money = key === "rate" || key === "discount";
+        const value = money ? formatGroupedNumber(line[key] ?? "") : line[key] ?? "";
+        const constraints = money
+          ? `data-money-input data-money-min="${min}" data-money-step="${step}" ${max != null ? `data-money-max="${max}"` : ""}`
+          : `min="${min}" step="${step}" ${max != null ? `max="${max}"` : ""}`;
+        return `<input type="${money ? "text" : "number"}" inputmode="${money ? "decimal" : "numeric"}" ${constraints} data-enter data-line-input="${key}" aria-label="${placeholder}" ${required ? "required" : ""} ${selected ? "" : "disabled"}
+          value="${ui.escape(value)}" placeholder="${placeholder === "Quantity" ? "0" : "0.00"}">`;
+      };
       row.innerHTML = `<td><button type="button" class="entry-select" data-enter data-line-item aria-label="Select item" aria-haspopup="dialog"><span data-selection>${label}</span>${icon(ui, "search", 16)}</button></td>
         <td>${valueInput("quantity", "Quantity", 1, 1, null, true)}</td>
         <td>${valueInput("rate", "Rate", 1, 0, null, true)}</td>
@@ -719,7 +727,7 @@ function renderDocument(section, kind, ui) {
           if (changed) {
             quantity.value = "1";
             const manual = settings[`${trade.rate}PriceDefault`] === "manual";
-            rate.value = manual ? "" : item[`${trade.rate}Price`] ?? 0;
+            rate.value = manual ? "" : formatGroupedNumber(item[`${trade.rate}Price`] ?? 0);
             for (const input of row.querySelectorAll('[data-line-input="discount"], [data-line-input="tax"]')) input.value = "";
           }
           updateTotals();
@@ -751,7 +759,7 @@ function renderDocument(section, kind, ui) {
         for (const [key, value] of new FormData(form)) {
           if (key === "date" || key === "number") continue;
           data[key] = key === "terms" && value === "" ? null
-            : ["paid", "discount", "terms"].includes(key) ? Number(value) : value;
+            : ["paid", "discount", "terms"].includes(key) ? Number(parseGroupedNumber(value)) : value;
         }
         data.lines = lineRows();
         if (!data.lines.length) {
@@ -897,8 +905,10 @@ function renderDocument(section, kind, ui) {
     editor = {
       form, save, data: () => JSON.stringify([
         get("date").value,
-        trade ? [...new FormData(form)].filter(([key]) => !["date", "number", "paid"].includes(key)) : voucherRows().map(rowValues),
-        get("paid")?.dataset.manual ? get("paid").value : "", trade ? lineRows() : []
+        trade ? [...new FormData(form)].filter(([key]) => !["date", "number", "paid"].includes(key)).map(([key, value]) => [
+          key, form.elements.namedItem(key)?.matches?.("[data-money-input]") ? parseGroupedNumber(value) : value
+        ]) : voucherRows().map(rowValues),
+        get("paid")?.dataset.manual ? parseGroupedNumber(get("paid").value) : "", trade ? lineRows() : []
       ]),
       search: () => {
         const control = document.activeElement;
