@@ -12,6 +12,47 @@
   letter-spacing: 0;
   line-height: 1.65;
 }
+.entry-financial-page,
+.entry-inventory-page { --entry-section-accent: #1d4ed8; }
+.entry-financial-page.entry-financial-receipt,
+.entry-catalog-financial .entry-module-receipt { --entry-section-accent: #b42332; }
+.entry-financial-page.entry-financial-payment,
+.entry-catalog-financial .entry-module-payment { --entry-section-accent: #1d4ed8; }
+.entry-financial-page.entry-financial-opening,
+.entry-catalog-financial .entry-module-opening { --entry-section-accent: #147957; }
+.entry-financial-page.entry-financial-journal,
+.entry-catalog-financial .entry-module-journal { --entry-section-accent: #7040a0; }
+.entry-financial-page.entry-financial-transfer,
+.entry-catalog-financial .entry-module-transfer { --entry-section-accent: #9a5700; }
+.entry-inventory-page.entry-inventory-counter,
+.entry-catalog-inventory .entry-module-counter { --entry-section-accent: #0f766e; }
+.entry-inventory-page.entry-inventory-sale,
+.entry-catalog-inventory .entry-module-sale { --entry-section-accent: #16803c; }
+.entry-inventory-page.entry-inventory-purchase,
+.entry-catalog-inventory .entry-module-purchase { --entry-section-accent: #1d4ed8; }
+.entry-inventory-page.entry-inventory-purchase-return,
+.entry-catalog-inventory .entry-module-purchase-return { --entry-section-accent: #b45309; }
+.entry-inventory-page.entry-inventory-sale-return,
+.entry-catalog-inventory .entry-module-sale-return { --entry-section-accent: #b42332; }
+.entry-inventory-page.entry-inventory-breakage-receive,
+.entry-catalog-inventory .entry-module-breakage-receive { --entry-section-accent: #7040a0; }
+.entry-inventory-page.entry-inventory-breakage-dispatch,
+.entry-catalog-inventory .entry-module-breakage-dispatch { --entry-section-accent: #475569; }
+.entry-financial-page .entry-heading h1,
+.entry-inventory-page .entry-heading h1 {
+  color: var(--entry-section-accent);
+  font-size: 31px;
+  -webkit-text-stroke: 1.5px #fff;
+  paint-order: stroke fill;
+  text-shadow: 0 1px 1px #53657d;
+}
+.entry-financial-page .entry-heading h1 .entry-urdu,
+.entry-inventory-page .entry-heading h1 .entry-urdu {
+  color: var(--entry-section-accent);
+  font-size: .68em;
+  font-weight: 650;
+  -webkit-text-stroke: 1.5px #fff;
+}
 .entry-heading .eyebrow { margin: 0 0 5px; }
 .entry-heading-actions { flex-shrink: 0; }
 .entry-heading-actions .btn { min-height: 39px; }
@@ -46,6 +87,25 @@
 .entry-module-text { display: grid; gap: 4px; }
 .entry-module-text strong { color: var(--ink); font-size: 13.5px; }
 .entry-module-text > span { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.entry-catalog-financial .entry-module-text strong,
+.entry-catalog-inventory .entry-module-text strong {
+  color: var(--entry-section-accent);
+  font-size: 15px;
+  -webkit-text-stroke: 1.5px #fff;
+  paint-order: stroke fill;
+  text-shadow: 0 1px 1px #53657d;
+}
+.entry-catalog-financial .entry-module-urdu,
+.entry-catalog-inventory .entry-module-urdu { display: block; }
+.entry-catalog-financial .entry-module-urdu .entry-urdu,
+.entry-catalog-inventory .entry-module-urdu .entry-urdu {
+  color: var(--entry-section-accent);
+  font-size: 15px;
+  font-weight: 650;
+  -webkit-text-stroke: 1.5px #fff;
+  paint-order: stroke fill;
+  text-shadow: 0 1px 1px #53657d;
+}
 
 .entry-list { overflow: hidden; }
 .entry-list-modal { border: 0; box-shadow: none; }

@@ -15,8 +15,25 @@
 }
 
 .ledger-page-heading { justify-content: flex-start; margin-bottom: 0; }
-.ledger-page-heading h1 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-.ledger-page-heading .urdu { color: #5b749a; font-size: .68em; font-weight: 500; }
+.ledger-page-heading h1 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  color: #b42332;
+  font-weight: 750;
+  -webkit-text-stroke: 1.5px #fff;
+  paint-order: stroke fill;
+  text-shadow: 0 1px 1px #53657d;
+}
+.ledger-page-heading .urdu {
+  color: #b42332;
+  font-size: .72em;
+  font-weight: 700;
+  -webkit-text-stroke: 1.5px #fff;
+  paint-order: stroke fill;
+  text-shadow: 0 1px 1px #53657d;
+}
 
 .ledger-period-filter { width: 100%; max-width: 816px; margin: 10px auto 14px; }
 .ledger-period-filter .field { min-width: min(100%, 190px); }

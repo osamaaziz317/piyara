@@ -73,14 +73,19 @@ function catalog(route, ui) {
   };
   const { title, urdu: nameUrdu, description, defs, groups } = catalogs[route];
   const page = makePage(ui, { title, nameUrdu, description, section: "Workspace" });
+  if (route === "financial") page.classList.add("entry-financial-page");
+  if (route === "inventory") page.classList.add("entry-inventory-page");
   const content = document.createElement("div");
-  content.className = "entry-catalog";
+  content.className = route === "financial" ? "entry-catalog entry-catalog-financial"
+    : route === "inventory" ? "entry-catalog entry-catalog-inventory" : "entry-catalog";
   content.innerHTML = groups.map(group => `<section>
     <h2>${group.name}</h2>
     <div class="entry-module-grid">${group.keys.map(key => `
-      <button class="card entry-module" type="button" data-route="${route}.${key}">
+      <button class="card entry-module${["financial", "inventory"].includes(route) ? ` entry-module-${key}` : ""}" type="button" data-route="${route}.${key}">
         <span class="entry-module-icon">${icon(ui, defs[key].icon, 20)}</span>
-        <span class="entry-module-text"><strong>${defs[key].title}</strong><span>${defs[key].description}</span></span>
+        <span class="entry-module-text"><strong>${defs[key].title}</strong>
+          ${["financial", "inventory"].includes(route) ? `<span class="entry-module-urdu">${urdu(defs[key].urdu, ui)}</span>` : ""}
+          <span>${defs[key].description}</span></span>
         ${icon(ui, "chevron-right", 17)}
       </button>`).join("")}</div>
     </section>`).join("");
@@ -293,6 +298,8 @@ function renderDocument(section, kind, ui) {
     actions: button(ui, "browse", "Saved records", "history", "secondary", "F2") +
       (["receipt", "payment"].includes(kind) && ui.demo.can("reports") ? button(ui, "cash-statement", "Cash statement", "file-text", "secondary") : "")
   });
+  if (trade) page.classList.add("entry-inventory-page", `entry-inventory-${kind}`);
+  else page.classList.add("entry-financial-page", `entry-financial-${kind}`);
   const entry = document.createElement("div");
   entry.className = "entry-document";
   page.append(entry);
