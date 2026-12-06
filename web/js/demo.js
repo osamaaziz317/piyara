@@ -331,6 +331,14 @@ function validateMaster(data, list, kind, values, previous) {
   if (!row.name || row.name.length > 160) throw new Error('Enter a name with up to 160 characters.');
   if (row.code.length > 32) throw new Error('Use up to 32 characters for the code.');
   if (data.masters[list].some(({ id, code }) => id !== row.id && lower(code) === lower(row.code))) throw new Error(`Code ${row.code} is already in use.`);
+  const nameKey = lower(row.name.normalize('NFC'));
+  if (data.masters[list].some(({ id, name }) => id !== row.id && lower(name.normalize('NFC')) === nameKey)) {
+    throw new Error(`A record named ${row.name} already exists.`);
+  }
+  const urduKey = lower(row.urdu.normalize('NFC'));
+  if (urduKey && data.masters[list].some(({ id, urdu }) => id !== row.id && urdu && lower(urdu.normalize('NFC')) === urduKey)) {
+    throw new Error(`A record with Urdu name ${row.urdu} already exists.`);
+  }
   if (list === 'parties') {
     row.accountType = kind === 'customers' ? 'Customer' : kind === 'suppliers' ? 'Supplier' : (row.accountType || 'Customer');
     if (!accountTypes.includes(row.accountType)) throw new Error('Select a valid account type.');

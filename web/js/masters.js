@@ -344,10 +344,30 @@ export function renderMaster(kind, ui) {
     const modal = ui.modal({ title, content, wide: true });
     opened = modal;
     modal.dialog.addEventListener("close", () => { if (opened === modal) opened = null; }, { once: true });
+    const nameField = content.querySelector('[name="name"]');
+    const urduField = content.querySelector('[name="urdu"]');
+    const codeField = content.querySelector('[name="code"]');
+    const duplicateScope = ["customers", "suppliers"].includes(kind) ? "parties" : kind;
+    const otherRecords = view ? [] : ui.demo.list(duplicateScope)
+      .filter(item => String(item.id) !== String(record?.id));
+    const duplicateKey = value => String(value ?? "").trim().normalize("NFC").toLocaleLowerCase();
+    function validateDuplicates() {
+      const duplicateName = otherRecords.find(item => duplicateKey(item.name) === duplicateKey(nameField.value));
+      const duplicateUrdu = duplicateKey(urduField.value)
+        && otherRecords.find(item => duplicateKey(item.urdu) === duplicateKey(urduField.value));
+      const duplicateCode = otherRecords.find(item => duplicateKey(item.code) === duplicateKey(codeField.value));
+      nameField.setCustomValidity(duplicateName ? `A record named ${nameField.value.trim()} already exists.` : "");
+      urduField.setCustomValidity(duplicateUrdu ? `A record with Urdu name ${urduField.value.trim()} already exists.` : "");
+      codeField.setCustomValidity(duplicateCode ? `Code ${codeField.value.trim()} is already in use.` : "");
+      const message = nameField.validationMessage || urduField.validationMessage || codeField.validationMessage;
+      errors(content.querySelector(".inline-error"), message);
+      return !message;
+    }
 
     function save() {
       const name = content.elements.namedItem("name");
       name.value = name.value.trim();
+      if (!view) validateDuplicates();
       if (!content.reportValidity()) return;
       const values = Object.fromEntries(new FormData(content));
       values.code = values.code.trim();
@@ -413,7 +433,10 @@ export function renderMaster(kind, ui) {
         if (event.target.name !== "paymentTermsMode") return;
         content.elements.namedItem("paymentTerms").disabled = event.target.value === "none";
       });
-      content.addEventListener("input", () => ui.setDirty?.(original !== values()));
+      content.addEventListener("input", event => {
+        if (event.target === nameField || event.target === urduField || event.target === codeField) validateDuplicates();
+        ui.setDirty?.(original !== values());
+      });
       modal.dialog.addEventListener("cancel", event => {
         event.preventDefault();
         closeEditor();
