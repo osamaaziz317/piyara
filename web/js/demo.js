@@ -859,6 +859,10 @@ export const demo = {
       if (values.id && !previous) throw new Error('This document no longer exists.');
       if (previous && previous.status !== 'posted') throw new Error('A cancelled transaction cannot be edited.');
       const doc = newDocument(data, kind, values, previous, current.user);
+      if (DOCUMENT_TYPES[kind].section === 'financial' && data.documents.some((existing) =>
+        existing.id !== doc.id && existing.kind === kind && existing.date === doc.date)) {
+        throw new Error(`A ${DOCUMENT_TYPES[kind].name.toLowerCase()} already exists on this date. Choose a different date.`);
+      }
       validateReferences(data, doc, previous);
       if (previous) data.documents = data.documents.map((row) => row.id === previous.id ? doc : row);
       else data.documents.push(doc);

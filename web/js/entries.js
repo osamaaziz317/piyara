@@ -303,9 +303,7 @@ function renderDocument(section, kind, ui) {
   const initialRows = record => Array.isArray(record.lines) ? record.lines : [];
   const docList = () => {
     const records = ui.demo.documents(kind).slice();
-    return records.sort(trade ? compareDocumentNumbers : (a, b) =>
-      String(b.date).localeCompare(String(a.date)) || String(b.number).localeCompare(String(a.number), undefined, { numeric: true })
-    );
+    return records.sort(compareDocumentNumbers);
   };
 
   function print(record) {

@@ -229,7 +229,8 @@ export function renderMaster(kind, ui) {
   const showLowStock = kind === "items";
   const editButton = allowed("edit") ? button(ui, "edit", "Edit", "edit", "ghost", "F4") : "";
   const table = listTable(ui, {
-    columns: cols.map(col => col.label), rows: () => ui.demo.list(kind), value: row => row.id,
+    columns: cols.map(col => col.label), rows: () => ui.demo.list(kind).slice().sort((left, right) =>
+      String(left.code).localeCompare(String(right.code), undefined, { numeric: true, sensitivity: "base" })), value: row => row.id,
     initialQuery: ui.params?.query || ui.params?.code || "",
     searchPlaceholder: "Search by code, English or Urdu name",
     match: (query, row) => findMatch(query, [row.code, row.name, row.urdu, row.phone, row.country, row.barcode, row.accountType]),
