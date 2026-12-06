@@ -1,7 +1,7 @@
 import { salesmanAccountId } from "./demo-accounting.js";
 import {
   bilingual, button, enterAdvance, errors, field, findMatch, icon, listTable,
-  makePage, optionList, printRecord, textInput, urdu
+  makePage, optionList, printRecord, recordHistory, textInput, urdu
 } from "./entry-ui.js";
 import { formatGroupedNumber, parseGroupedNumber } from "./ui.js";
 
@@ -316,6 +316,7 @@ export function renderMaster(kind, ui) {
           ${attributes.filter(attribute => !["name", "urdu"].includes(attribute.name)).map(attribute => `
             <div${attribute.wide ? ' class="entry-field-wide"' : ""}><dt>${attribute.label}</dt><dd dir="auto">${valueMarkup(attribute, record)}</dd></div>`).join("")}
         </dl>
+        ${recordHistory(ui, record)}
         ${salesman ? salesmanPaymentMarkup(ui, record, ui.demo.can("financial")) : ""}
         <div class="entry-modal-actions">
           ${allowed("delete") ? button(ui, "remove", "Delete", "trash", "ghost", "F8") : ""}
@@ -329,6 +330,7 @@ export function renderMaster(kind, ui) {
       const recordCode = record?.code || ui.demo.nextCode(kind);
       const code = field("Code", textInput("code", recordCode, ui, record ? "readonly" : 'required maxlength="30" aria-describedby="entry-code-caption"'), { required: true });
       content.innerHTML = `<div class="entry-editor-code">${code}${record ? "" : '<small id="entry-code-caption" class="muted">Use the suggested code or enter your own.</small>'}</div>
+        ${record ? recordHistory(ui, record) : ""}
         <div class="form-grid entry-form-grid">${attributes.map(attribute => field(attribute.label, attribute.html, attribute)).join("")}</div>
         <p class="inline-error" role="alert" hidden></p>
         <div class="entry-modal-actions">

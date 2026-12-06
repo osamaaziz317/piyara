@@ -1,4 +1,34 @@
 const PAGE_SIZE = 15;
+const recordTimestamp = new Intl.DateTimeFormat("en-PK", {
+  timeZone: "Asia/Karachi", dateStyle: "medium", timeStyle: "medium"
+});
+
+export function recordHistory(ui, record) {
+  const createdAt = record.createdAt;
+  const updatedAt = record.updatedAt;
+  const createdBy = record.createdByName || record.createdBy;
+  const updatedBy = record.updatedByName || record.updatedBy;
+  const format = value => {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "" : recordTimestamp.format(date);
+  };
+  const entries = [];
+  if (createdAt && createdBy && format(createdAt)) {
+    entries.push(["Added", createdBy, createdAt]);
+  }
+  if (updatedAt && updatedBy && format(updatedAt)
+      && (updatedAt !== createdAt || updatedBy !== createdBy)) {
+    entries.push(["Last changed", updatedBy, updatedAt]);
+  }
+  if (!entries.length && updatedAt && updatedBy && format(updatedAt)) {
+    entries.push(["Last changed", updatedBy, updatedAt]);
+  }
+  if (!entries.length) return "";
+  return `<div class="entry-record-history" aria-label="Record change history">
+    ${entries.map(([label, user, timestamp]) => `<p>${label} by <strong>${ui.escape(user)}</strong>
+      <time datetime="${ui.escape(timestamp)}">${ui.escape(format(timestamp))}</time></p>`).join("")}
+  </div>`;
+}
 
 export function urdu(value, ui) {
   return value ? `<span class="urdu entry-urdu" lang="ur" dir="rtl">${ui.escape(value)}</span>` : "";

@@ -4,7 +4,7 @@ import { masterDefinitions, masterGroups, renderMaster } from "./masters.js";
 import { feedbackSound, formatDateInput, parseDateInput, formatGroupedNumber, parseGroupedNumber } from "./ui.js";
 import {
   bilingual, button, enterAdvance, errors, field, findMatch, icon, listTable, makePage,
-  optionList, printRecord, setupPicker, tabFields, textInput, urdu
+  optionList, printRecord, recordHistory, setupPicker, tabFields, textInput, urdu
 } from "./entry-ui.js";
 
 const journalTypes = {
@@ -37,6 +37,20 @@ function formatEntryDate(value) {
 
 function parseEntryDate(value) {
   return parseDateInput(value);
+}
+
+function compareDocumentNumbers(left, right) {
+  const leftSequence = /-(\d+)$/.exec(String(left.number))?.[1];
+  const rightSequence = /-(\d+)$/.exec(String(right.number))?.[1];
+  if (leftSequence && rightSequence) {
+    const leftValue = leftSequence.replace(/^0+(?=\d)/, "");
+    const rightValue = rightSequence.replace(/^0+(?=\d)/, "");
+    if (leftValue.length !== rightValue.length) return leftValue.length - rightValue.length;
+    const sequenceOrder = leftValue.localeCompare(rightValue);
+    if (sequenceOrder) return sequenceOrder;
+  }
+  return String(left.number).localeCompare(String(right.number), undefined, { numeric: true, sensitivity: "base" })
+    || (left.order ?? 0) - (right.order ?? 0);
 }
 
 function entryDateError(value, today) {
@@ -287,9 +301,12 @@ function renderDocument(section, kind, ui) {
   let editor = {};
 
   const initialRows = record => Array.isArray(record.lines) ? record.lines : [];
-  const docList = () => ui.demo.documents(kind).slice().sort((a, b) =>
-    String(b.date).localeCompare(String(a.date)) || String(b.number).localeCompare(String(a.number), undefined, { numeric: true })
-  );
+  const docList = () => {
+    const records = ui.demo.documents(kind).slice();
+    return records.sort(trade ? compareDocumentNumbers : (a, b) =>
+      String(b.date).localeCompare(String(a.date)) || String(b.number).localeCompare(String(a.number), undefined, { numeric: true })
+    );
+  };
 
   function print(record) {
     if (!record || !allowed("print")) return;
@@ -323,6 +340,7 @@ function renderDocument(section, kind, ui) {
     const posted = record.status !== "cancelled";
     content.innerHTML = `
       ${documentMarkup(ui, record, def)}
+      ${recordHistory(ui, record)}
       <div class="entry-modal-actions">
         ${posted && allowed("delete") ? button(ui, "remove", "Cancel transaction", "trash", "ghost", "F8") : ""}
         <div>
@@ -506,7 +524,7 @@ function renderDocument(section, kind, ui) {
       <section class="card entry-form-card">
         <header class="entry-form-card-header">
           <div><h2>${existing ? "Edit transaction" : trade ? "Invoice details" : "Voucher details"}</h2>
-            ${existing ? `<p class="muted">Editing ${ui.escape(existing.number)}</p>` : ""}</div>
+            ${existing ? `<p class="muted">Editing ${ui.escape(existing.number)}</p>${recordHistory(ui, existing)}` : ""}</div>
         </header>
         <div class="entry-form-grid form-grid entry-document-fields">
           ${entryField(ui, trade ? "Invoice number" : "Voucher number", "number", number, { readOnly: true })}

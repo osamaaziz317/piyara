@@ -406,7 +406,7 @@ function showAudit(ui, row) {
   content.className = 'sp-stack';
   const record = typeof row.record === 'string' ? row.record : JSON.stringify(row.record ?? '');
   content.innerHTML = `
-    <dl class="sp-audit-meta"><dt>Timestamp</dt><dd>${activityTime(ui, row.time)}</dd><dt>User</dt><dd>${ui.escape(row.user)}</dd><dt>Action</dt><dd>${ui.escape(row.action)}</dd><dt>Record</dt><dd>${ui.escape(record || '—')}</dd><dt>Device</dt><dd>${ui.escape(row.device || '—')}</dd></dl>
+    <dl class="sp-audit-meta"><dt>Timestamp</dt><dd>${activityTime(ui, row.time)}</dd><dt>User</dt><dd>${ui.escape(row.userName || row.user)}</dd><dt>Action</dt><dd>${ui.escape(row.action)}</dd><dt>Record</dt><dd>${ui.escape(record || '—')}</dd><dt>Device</dt><dd>${ui.escape(row.device || '—')}</dd></dl>
     <div class="sp-audit-values">${[['Previous values', row.before], ['Updated values', row.after]].map(([label, value]) => `<div><h3>${label}</h3><pre>${ui.escape(value == null ? '—' : JSON.stringify(value, null, 2))}</pre></div>`).join('')}</div>`;
   ui.modal({ title: 'Activity detail', content, wide: true });
 }
@@ -445,8 +445,8 @@ function renderSecurity(ui) {
   const body = page.querySelector('[data-activity]');
   const update = () => {
     const query = search.value.trim().toLowerCase();
-    const visible = audit.filter(row => `${row.user} ${row.action} ${JSON.stringify(row.record)}`.toLowerCase().includes(query));
-    body.innerHTML = visible.map(row => `<tr><td class="sp-nowrap">${activityTime(ui, row.time)}</td><td>${ui.escape(row.user)}</td>
+    const visible = audit.filter(row => `${row.userName || row.user} ${row.user} ${row.action} ${JSON.stringify(row.record)}`.toLowerCase().includes(query));
+    body.innerHTML = visible.map(row => `<tr><td class="sp-nowrap">${activityTime(ui, row.time)}</td><td>${ui.escape(row.userName || row.user)}</td>
       <td>${ui.escape(row.action)}</td><td dir="auto">${ui.escape(typeof row.record === 'string' ? row.record : JSON.stringify(row.record ?? ''))}</td>
       <td><button class="btn btn-ghost" type="button" data-audit="${ui.escape(row.id)}">Details</button></td>
     </tr>`).join('') || emptyRow(5, 'No activity matches.');

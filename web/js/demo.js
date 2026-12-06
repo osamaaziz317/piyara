@@ -247,7 +247,8 @@ function getId(data, prefix) {
 }
 
 function auditLog(data, username, action, record, before = null, after = null) {
-  data.audit.unshift({ id: getId(data, 'event'), time: now(), user: username, action, record, before, after, device: deviceLabel() });
+  const userName = data.users.find((user) => user.username === username)?.name || username;
+  data.audit.unshift({ id: getId(data, 'event'), time: now(), user: username, userName, action, record, before, after, device: deviceLabel() });
 }
 
 function loginLog(data, username, status) {
@@ -403,7 +404,7 @@ function forUser(doc, user) {
   return { ...visible, lines: lines?.map(({ costBasis, ...line }) => line) };
 }
 
-function newDocument(data, kind, values, previous, username) {
+function newDocument(data, kind, values, previous, user) {
   const definition = DOCUMENT_TYPES[kind];
   const candidate = { ...previous, ...values };
   // Pick values at the service boundary so UI-only state is never persisted in postings.
@@ -422,12 +423,16 @@ function newDocument(data, kind, values, previous, username) {
   const allocation = previous ? null : draftNumber(data, kind);
   if (allocation) data.sequences[kind] = allocation.sequence;
   const next = data.documents.reduce((largest, row) => Math.max(largest, row.order || 0), 0) + 1;
+  const changedAt = now();
+  const userName = user.name || user.username;
   Object.assign(record, {
     id: previous?.id || getId(data, 'document'), kind, number: previous?.number || allocation.number,
     date: dateValue(candidate.date), order: previous?.order || next, status: 'posted',
     valuation: previous?.valuation || data.settings.stockValuation, precision: previous?.precision ?? data.settings.decimalPrecision,
     breakageTreatment: previous?.breakageTreatment || data.settings.breakageTreatment, allowNegative: data.settings.negativeStock,
-    createdAt: previous?.createdAt || now(), createdBy: previous?.createdBy || username, updatedAt: now(), updatedBy: username,
+    createdAt: previous ? previous.createdAt : changedAt, createdBy: previous ? previous.createdBy : user.username,
+    createdByName: previous ? previous.createdByName : userName,
+    updatedAt: changedAt, updatedBy: user.username, updatedByName: userName,
   });
   record.reference = clean(record.reference);
   record.narration = clean(record.narration);
@@ -777,6 +782,15 @@ export const demo = {
         delete values.openingType;
       }
       const row = validateMaster(data, list, kind, values, previous);
+      const changedAt = now();
+      const userName = current.user.name || current.user.username;
+      Object.assign(row, {
+        createdAt: previous ? previous.createdAt : changedAt,
+        createdBy: previous ? previous.createdBy : current.user.username,
+        createdByName: previous ? previous.createdByName : userName,
+        updatedAt: changedAt,
+        updatedBy: current.user.username, updatedByName: userName,
+      });
       if (previous) data.masters[list][index] = row;
       else data.masters[list].push(row);
       if (previous && list === 'cities' && previous.code !== row.code) {
@@ -819,7 +833,11 @@ export const demo = {
     const book = bookFor(current.entry);
     const rows = current.entry.data.documents.filter((doc) => (!kind || doc.kind === kind) && allowed(current.user, DOCUMENT_TYPES[doc.kind].section, 'view'));
     return clone(rows.sort((left, right) => right.date.localeCompare(left.date) || right.order - left.order).map((doc) => forUser(
-      doc.status === 'cancelled' ? { ...(doc.cancelledDocument || doc), status: 'cancelled', cancelledAt: doc.cancelledAt, cancelledBy: doc.cancelledBy }
+      doc.status === 'cancelled' ? {
+        ...(doc.cancelledDocument || doc), status: 'cancelled', cancelledAt: doc.cancelledAt,
+        cancelledBy: doc.cancelledBy, cancelledByName: doc.cancelledByName,
+        updatedAt: doc.updatedAt, updatedBy: doc.updatedBy, updatedByName: doc.updatedByName,
+      }
         : publicDocument(book.documentsById.get(doc.id)), current.user
     )));
   },
@@ -832,7 +850,7 @@ export const demo = {
       const previous = values.id && data.documents.find((doc) => doc.id === values.id && doc.kind === kind);
       if (values.id && !previous) throw new Error('This document no longer exists.');
       if (previous && previous.status !== 'posted') throw new Error('A cancelled transaction cannot be edited.');
-      const doc = newDocument(data, kind, values, previous, current.user.username);
+      const doc = newDocument(data, kind, values, previous, current.user);
       validateReferences(data, doc, previous);
       if (previous) data.documents = data.documents.map((row) => row.id === previous.id ? doc : row);
       else data.documents.push(doc);
@@ -858,8 +876,17 @@ export const demo = {
     const prior = publicDocument(bookFor(current.entry).documentsById.get(id));
     return clone(edit(current, (data) => {
       const index = data.documents.findIndex((doc) => doc.id === id);
-      data.documents[index] = { ...original, status: 'cancelled', cancelledAt: now(), cancelledBy: current.user.username, cancelledDocument: prior };
-      const result = { ...prior, status: 'cancelled', cancelledAt: data.documents[index].cancelledAt, cancelledBy: current.user.username };
+      const changedAt = now();
+      const userName = current.user.name || current.user.username;
+      data.documents[index] = {
+        ...original, status: 'cancelled', cancelledAt: changedAt, cancelledBy: current.user.username,
+        cancelledByName: userName, updatedAt: changedAt, updatedBy: current.user.username,
+        updatedByName: userName, cancelledDocument: prior,
+      };
+      const result = {
+        ...prior, status: 'cancelled', cancelledAt: changedAt, cancelledBy: current.user.username,
+        cancelledByName: userName, updatedAt: changedAt, updatedBy: current.user.username, updatedByName: userName,
+      };
       auditLog(data, current.user.username, 'Cancelled document', original.number, prior, result);
       return forUser(result, current.user);
     }));

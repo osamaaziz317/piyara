@@ -63,9 +63,10 @@ def control_windows_browser(process_id, action, size=None):
     enum_callback = WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, wintypes.LPDWORD]
     user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsZoomed.argtypes = [wintypes.HWND]
+    user32.IsIconic.argtypes = [wintypes.HWND]
     user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, wintypes.INT]
     user32.ShowWindow.argtypes = [wintypes.HWND, wintypes.INT]
-    user32.ShowWindowAsync.argtypes = [wintypes.HWND, wintypes.INT]
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user32.EnumWindows.argtypes = [enum_callback, wintypes.LPARAM]
     user32.GetWindowRect.argtypes = [wintypes.HWND, POINTER(wintypes.RECT)]
@@ -105,7 +106,14 @@ def control_windows_browser(process_id, action, size=None):
         return bool(user32.PostMessageW(windows[0], 0x0010, 0, 0))
     if action in {"resize-login", "default-size"}:
         window = windows[0]
+        scale_x = scale_y = 1
         if action == "resize-login":
+            client = wintypes.RECT()
+            if not user32.GetClientRect(window, byref(client)):
+                return False
+            viewport_width, viewport_height = size[2:]
+            scale_x = (client.right - client.left) / viewport_width
+            scale_y = (client.bottom - client.top) / viewport_height
             user32.ShowWindow(window, 9)
         if action == "default-size":
             width, height = DEFAULT_WINDOW_SIZE
@@ -117,8 +125,6 @@ def control_windows_browser(process_id, action, size=None):
                 return False
             client_width = client.right - client.left
             client_height = client.bottom - client.top
-            scale_x = client_width / viewport_width
-            scale_y = client_height / viewport_height
             width = round(width * scale_x) + (outer.right - outer.left - client_width)
             height = round(height * scale_y) + (outer.bottom - outer.top - client_height)
             monitor = user32.MonitorFromWindow(window, 2)
@@ -135,7 +141,12 @@ def control_windows_browser(process_id, action, size=None):
             flags = 0x0002 | 0x0004 | 0x0010
         return bool(user32.SetWindowPos(window, None, x, y, width, height, flags))
     show_command = {"minimize": 6, "maximize": 3, "restore": 9}[action]
-    return bool(user32.ShowWindowAsync(windows[0], show_command))
+    user32.ShowWindow(windows[0], show_command)
+    if action == "maximize":
+        return bool(user32.IsZoomed(windows[0]))
+    if action == "minimize":
+        return bool(user32.IsIconic(windows[0]))
+    return not user32.IsZoomed(windows[0]) and not user32.IsIconic(windows[0])
 
 
 class PrototypeServer(ThreadingHTTPServer):

@@ -102,9 +102,7 @@ document.addEventListener('invalid', () => feedbackSound('error'), true);
 let current = '';
 let shell = null;
 let activePopup = null;
-let loginAutoSizer = null;
 let loginResizeFrame = 0;
-let lastLoginWindowSize = '';
 let desktopResizeQueue = Promise.resolve();
 
 function groupId(route) {
@@ -140,12 +138,9 @@ function remember(key, value) {
   return value;
 }
 
-function stopLoginAutoSizer() {
-  loginAutoSizer?.disconnect();
-  loginAutoSizer = null;
+function stopLoginResize() {
   if (loginResizeFrame) cancelAnimationFrame(loginResizeFrame);
   loginResizeFrame = 0;
-  lastLoginWindowSize = '';
 }
 
 function resizeDesktopWindow(request) {
@@ -163,7 +158,7 @@ function resizeDesktopWindow(request) {
 }
 
 function clearWorkspace() {
-  stopLoginAutoSizer();
+  stopLoginResize();
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
   shell = null;
   activePopup = null;
@@ -204,9 +199,6 @@ function renderLogin() {
   const loginFrame = formView.querySelector('.login-frame');
   const resizeLoginWindow = () => {
     loginResizeFrame = 0;
-    const size = `${loginFrame.offsetWidth}x${loginFrame.offsetHeight}`;
-    if (size === lastLoginWindowSize) return;
-    lastLoginWindowSize = size;
     resizeDesktopWindow({
       action: 'resize-login',
       width: loginFrame.offsetWidth,
@@ -218,11 +210,6 @@ function renderLogin() {
       toast(failure.message, 'error');
     });
   };
-  loginAutoSizer = new ResizeObserver(() => {
-    if (!loginResizeFrame) loginResizeFrame = requestAnimationFrame(resizeLoginWindow);
-  });
-  loginAutoSizer.observe(loginFrame);
-  loginResizeFrame = requestAnimationFrame(resizeLoginWindow);
   const form = formView.querySelector('form');
   const {username, password, business, remember: saveName} = form.elements;
   if (clients.some(client => client.id === remember('business'))) business.value = remember('business');
@@ -235,6 +222,9 @@ function renderLogin() {
     demoButton.parentElement.hidden = demo.hasSuperAdmin(business.value);
   };
   updateDemoHint();
+  loginResizeFrame = requestAnimationFrame(() => {
+    loginResizeFrame = requestAnimationFrame(resizeLoginWindow);
+  });
   business.addEventListener('change', updateDemoHint);
   demoButton.onclick = () => {
     username.value = 'admin';
@@ -267,7 +257,7 @@ function renderLogin() {
       await demo.signIn(business.value, username.value, password.value);
       remember('username', saveName.checked ? username.value : '');
       remember('business', saveName.checked ? business.value : '');
-      stopLoginAutoSizer();
+      stopLoginResize();
       await desktopResizeQueue.catch(() => {});
       let resizeFailure = null;
       try {
