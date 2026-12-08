@@ -390,12 +390,84 @@
 .entry-visually-hidden { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; white-space: nowrap; }
 
 #entry-print { display: none; }
+@page counter-receipt {
+  size: 80mm 120mm;
+  margin: 2.5mm;
+}
 @media print {
   body:has(#entry-print) { background: white !important; min-width: 0; }
   body:has(#entry-print) > :not(#entry-print) { display: none !important; }
   body:has(#entry-print) dialog { display: none !important; }
   body:has(#entry-print) dialog::backdrop { display: none; }
   #entry-print { display: block; color: black; padding: 0; }
+  #entry-print:has(.entry-print-counter-thermal) { page: counter-receipt; }
+  #entry-print .entry-print-counter-thermal {
+    width: 75mm;
+    max-width: 75mm;
+    margin: 0 auto;
+    font-size: 8.5pt;
+  }
+  #entry-print .entry-print-counter-thermal .entry-document-header {
+    display: grid;
+    justify-items: center;
+    gap: 2px;
+    text-align: center;
+  }
+  #entry-print .entry-print-counter-thermal .entry-document-header h2 { font-size: 14px; }
+  #entry-print .entry-print-counter-thermal .entry-document-ref { justify-items: center; text-align: center; }
+  #entry-print .entry-print-counter-thermal .entry-urdu { display: none !important; }
+  #entry-print .entry-print-counter-thermal .entry-document-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 4px;
+    margin: 3px 0;
+  }
+  #entry-print .entry-print-counter-thermal .entry-document-meta > div {
+    padding: 1px 2px;
+    border-bottom: 1px dotted #777;
+  }
+  #entry-print .entry-print-counter-thermal .entry-document-lines {
+    width: 100%;
+    min-width: 0;
+    table-layout: auto;
+    border: 0;
+  }
+  #entry-print .entry-print-counter-thermal .entry-document-lines :is(th, td) {
+    padding: 1px 2px;
+    font-size: 8.5px;
+    line-height: 1.05;
+    border-bottom: 1px dotted #777;
+    white-space: normal;
+  }
+  #entry-print .entry-print-counter-thermal .entry-document-lines td:nth-child(2) { overflow-wrap: anywhere; }
+  #entry-print .entry-print-counter-thermal .entry-document-totals {
+    width: 100%;
+    gap: 0;
+    margin: 3px 0;
+  }
+  #entry-print .entry-print-counter-thermal .entry-document-totals > div {
+    padding: 1px 2px;
+    background: transparent;
+    border-bottom: 1px dotted #777;
+  }
+  #entry-print .entry-print-counter-thermal .entry-counter-total-line {
+    border-top: 1px solid #111;
+    border-bottom: 2px double #111;
+    font-size: 12px;
+    font-weight: 750;
+  }
+  #entry-print .entry-print-counter-thermal .entry-print-logo {
+    display: block;
+    max-width: 24mm;
+    max-height: 16mm;
+    margin: 0 auto 2px;
+  }
+  #entry-print .entry-print-counter-thermal .entry-print-contact {
+    margin: 2px 0 0;
+    font-size: 8px;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+  #entry-print .entry-print-counter-thermal .entry-document-note { margin: 3px 0; }
   #entry-print .entry-document-lines { min-width: 0; }
   #entry-print .entry-salesman-payments .table-wrap { overflow: visible; }
   #entry-print .entry-salesman-payments table { min-width: 0; }

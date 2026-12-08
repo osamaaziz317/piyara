@@ -242,12 +242,14 @@ function voucherLineMarkup(ui, record) {
   </table></div>`;
 }
 
-function documentMarkup(ui, record, def) {
+function documentMarkup(ui, record, def, options = {}) {
   const party = record.voucherLines ? null : documentParty(ui, record);
   const profile = ui.demo.profile();
+  const thermalReceipt = options.thermalReceipt === true;
   const kindName = ui.escape(def.title);
   const amount = value => ui.escape(ui.money(value, record.voucherLines ? record.precision : undefined));
   const isInventoryDocument = Array.isArray(record.lines);
+  const isBreakageDocument = ["breakage-receive", "breakage-dispatch"].includes(record.kind);
   const items = record.lines?.length ? new Map(ui.demo.list("items").map(item => [String(item.id), item])) : new Map();
   const hasLineDiscount = record.lines?.some(line => Number(line.discount) > 0);
   const lineRows = record.lines?.map((line, index) => {
@@ -267,7 +269,8 @@ function documentMarkup(ui, record, def) {
     ["Debit account", record.debitId], ["Credit account", record.creditId], ["Cash or bank account", record.cashId],
     ["From account", record.fromId], ["To account", record.toId], ["Payment method", record.methodId, "methods"],
     ["Warehouse", record.warehouseId, "warehouses"], ["Item", record.itemId, "items"]
-  ].filter(([label, id]) => id != null && id !== "" && !(isInventoryDocument && label === "Cash or bank account")).map(([label, id, collection = "ledger"]) => {
+  ].filter(([label, id]) => id != null && id !== "" && !(isInventoryDocument && label === "Cash or bank account")
+    && !(thermalReceipt && label === "Warehouse")).map(([label, id, collection = "ledger"]) => {
     const row = rowsFor(ui, collection, id).find(item => String(item.id) === String(id));
     return `<div><dt>${label}</dt><dd>${row ? bilingual(row, ui) : "—"}</dd></div>`;
   }).join("");
@@ -288,12 +291,19 @@ function documentMarkup(ui, record, def) {
     ${voucherLineMarkup(ui, record)}
     ${lineRows.length ? `<div class="table-wrap"><table class="data-table entry-table entry-document-lines">
       <thead><tr><th scope="col">No.</th><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Rate</th>
-      ${hasLineDiscount ? "<th scope=\"col\">Discount %</th>" : ""}<th scope="col">Total</th></tr></thead>
+        ${hasLineDiscount ? `<th scope="col">${isBreakageDocument ? "Commission" : "Discount"} %</th>` : ""}<th scope="col">Total</th></tr></thead>
       <tbody>${lineRows.join("")}</tbody></table></div>` : ""}
     <div class="entry-document-totals">
-      ${isInventoryDocument ? `
+        ${thermalReceipt ? `
+          ${hasDiscount ? `<div><span>Subtotal</span><strong>${amount(actualTotal)}</strong></div>
+            <div><span>Discount</span><strong>-${amount(lineDiscountTotal + Number(record.discount || 0))}</strong></div>` : ""}
+          ${Number(record.tax) > 0 ? `<div><span>Tax</span><strong>${amount(record.tax)}</strong></div>` : ""}
+          <div class="entry-counter-total-line"><span>Total</span><strong>${amount(record.total ?? record.amount ?? 0)}</strong></div>
+          ${Number(record.paid) > 0 && Number(record.paid) < Number(record.total) ? `<div><span>Paid</span><strong>${amount(record.paid)}</strong></div>` : ""}
+          ${Number(record.balance) > 0 ? `<div><span>Balance</span><strong>${amount(record.balance)}</strong></div>` : ""}
+        ` : isInventoryDocument ? `
         <div class="entry-document-total-secondary"><span class="entry-document-total-label"><strong>Total</strong></span><strong>${amount(actualTotal)}</strong></div>
-        ${hasDiscount ? `<div class="entry-document-total-secondary"><span class="entry-document-total-label"><strong>Discounted total</strong></span><strong>${amount(discountedValue)}</strong></div>` : ""}
+          ${hasDiscount ? `<div class="entry-document-total-secondary"><span class="entry-document-total-label"><strong>${isBreakageDocument ? "After commission" : "Discounted total"}</strong></span><strong>${amount(discountedValue)}</strong></div>` : ""}
         ${record.paid > 0 ? `<div><span>Paid</span><strong>${amount(record.paid)}</strong></div>` : ""}
         <div><span class="entry-document-total-label"><strong>Total bill</strong></span><strong>${amount(record.total ?? record.amount ?? 0)}</strong></div>
       ` : `
@@ -333,10 +343,11 @@ function renderDocument(section, kind, ui) {
     if (!record || !allowed("print")) return;
     const profile = ui.demo.profile();
     const format = ui.demo.settings().invoiceFormat === "compact" ? "compact" : "standard";
+    const printClass = kind === "counter" ? "entry-print-counter-thermal" : `entry-print-${format}`;
     const contact = [profile.address, profile.phone].filter(Boolean).map(ui.escape).join(" · ");
     const hasLogo = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(profile.logo || "");
-    printRecord(`<div class="entry-print-${format}">${hasLogo ? `<img class="entry-print-logo" src="${ui.escape(profile.logo)}" alt="">` : ""}
-      ${documentMarkup(ui, record, def)}${contact ? `<p class="entry-print-contact">${contact}</p>` : ""}</div>`);
+    printRecord(`<div class="${printClass}">${hasLogo ? `<img class="entry-print-logo" src="${ui.escape(profile.logo)}" alt="">` : ""}
+      ${documentMarkup(ui, record, def, { thermalReceipt: kind === "counter" })}${contact ? `<p class="entry-print-contact">${contact}</p>` : ""}</div>`);
   }
 
   async function cancel(record, onDone) {
@@ -512,11 +523,11 @@ function renderDocument(section, kind, ui) {
     ].join("") : "";
     const lineTable = trade ? `
       <section class="card entry-form-card entry-line-card">
-        <header class="entry-form-card-header"><div><h2>Items</h2><p class="muted">Select an item, then press Enter through quantity, rate${trade.damaged ? "" : " and discount"}.</p></div>
+        <header class="entry-form-card-header"><div><h2>Items</h2><p class="muted">Select an item, then press Enter through quantity, rate and ${trade.damaged ? "commission" : "discount"}.</p></div>
           ${button(ui, "line-add", "Add line", "plus", "secondary")}</header>
         <div class="table-wrap"><table class="data-table entry-table entry-lines">
           <thead><tr><th scope="col">SR</th><th scope="col">Item</th><th scope="col">Quantity</th><th scope="col">Rate</th>
-            ${trade.damaged ? "" : '<th scope="col">Discount %</th>'}<th scope="col">Value</th><th scope="col">Discounted total</th>
+            <th scope="col">${trade.damaged ? "Commission" : "Discount"} %</th><th scope="col">Value</th><th scope="col">${trade.damaged ? "After commission" : "Discounted total"}</th>
             <th scope="col"><span class="entry-visually-hidden">Remove line</span></th></tr></thead>
           <tbody data-lines></tbody></table></div>
       </section>` : `
@@ -535,7 +546,7 @@ function renderDocument(section, kind, ui) {
         </div>
         <div class="entry-totals">
           <div><span>Subtotal</span><strong data-total="subtotal"></strong></div>
-          ${trade.damaged ? "" : `<div><label class="entry-totals-input"><span>Invoice discount</span>${textInput("discount", formatGroupedNumber(record.discount ?? 0), ui, 'type="text" data-money-input data-money-min="0" data-money-step="1" data-enter inputmode="decimal"')}</label></div>
+          ${trade.damaged ? `<div><span>Total commission</span><strong data-total="totalDiscount"></strong></div>` : `<div><label class="entry-totals-input"><span>Invoice discount</span>${textInput("discount", formatGroupedNumber(record.discount ?? 0), ui, 'type="text" data-money-input data-money-min="0" data-money-step="1" data-enter inputmode="decimal"')}</label></div>
             <div><span>Total discount</span><strong data-total="totalDiscount"></strong></div>`}
           <div class="entry-grand-total"><span>Grand total</span><strong data-total="total"></strong></div>
           ${trade.payment || kind === "sale" ? '<div><span>Remaining balance</span><strong data-total="balance"></strong></div>' : ""}
@@ -693,7 +704,7 @@ function renderDocument(section, kind, ui) {
           const discount = row.querySelector("[data-line-discount]");
           if (discount) {
             const amount = sums.lines[index]?.discount || 0;
-            discount.textContent = amount > 0 ? `${ui.money(amount)} discount` : "";
+            discount.textContent = amount > 0 ? `${ui.money(amount)} ${trade.damaged ? "commission" : "discount"}` : "";
             discount.hidden = amount <= 0;
           }
           index += 1;
@@ -742,7 +753,7 @@ function renderDocument(section, kind, ui) {
         <td><button type="button" class="entry-select" data-enter data-line-item aria-label="Select item" aria-haspopup="dialog"><span data-selection>${label}</span>${icon(ui, "search", 16)}</button></td>
         <td>${valueInput("quantity", "Quantity", 1, 1, null, true)}</td>
         <td>${valueInput("rate", "Rate", 1, 0, null, true)}</td>
-        ${trade.damaged ? "" : `<td>${valueInput("discountPercent", "Discount %", 0.01, 0, 100)}<small class="entry-line-discount" data-line-discount hidden></small></td>`}
+        <td>${valueInput("discountPercent", trade.damaged ? "Commission %" : "Discount %", 0.01, 0, 100)}<small class="entry-line-discount" data-line-discount hidden></small></td>
         <td class="entry-line-amount" data-line-value>—</td>
         <td class="entry-line-amount" data-line-total>—</td>
         <td><button type="button" class="btn btn-ghost btn-icon" data-action="line-remove" aria-label="Remove item line" ${selected ? "" : "disabled"}>${icon(ui, "x", 16)}</button></td>`;
@@ -788,12 +799,56 @@ function renderDocument(section, kind, ui) {
         target.focus();
         return true;
       }
+      if (!trade && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+        const control = event.target.closest("[data-picker], [data-enter]");
+        const row = control?.closest("[data-voucher-line]");
+        if (!control || !row || !lines.contains(row)) return false;
+        if (control.matches("input:not([type='number']):not([type='hidden']), textarea")) {
+          const start = control.selectionStart;
+          const end = control.selectionEnd;
+          const atBoundary = event.key === "ArrowLeft" ? start === 0 : end === control.value.length;
+          if (!atBoundary) return false;
+        }
+        const controls = [...row.querySelectorAll("[data-picker], [data-enter]")].filter(input => !input.disabled);
+        const index = controls.indexOf(control);
+        const target = controls[index + (event.key === "ArrowRight" ? 1 : -1)];
+        if (!target) return false;
+        event.preventDefault();
+        target.focus();
+        if (target.matches("input:not([type='number']):not([type='hidden']), textarea")) target.select();
+        return true;
+      }
       const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
       if (!direction) return false;
       const control = event.target.closest("[data-line-item], [data-line-input], [data-picker], [data-enter]");
-      if (!control || control.matches("textarea")) return false;
+      if (!control) return false;
       const row = control.closest("tr, [data-voucher-line]");
       if (!row || !lines.contains(row)) return false;
+      if (!trade) {
+        const current = control.getBoundingClientRect();
+        const currentCenterX = current.left + current.width / 2;
+        const currentCenterY = current.top + current.height / 2;
+        const candidates = [...row.querySelectorAll("[data-picker], [data-enter]")]
+          .filter(candidate => candidate !== control && !candidate.disabled)
+          .map(candidate => {
+            const rect = candidate.getBoundingClientRect();
+            return { candidate, rect, centerY: rect.top + rect.height / 2 };
+          })
+          .filter(({ centerY }) => direction < 0 ? centerY < currentCenterY - 2 : centerY > currentCenterY + 2)
+          .sort((left, right) => {
+            const distanceX = rect => currentCenterX < rect.left ? rect.left - currentCenterX
+              : currentCenterX > rect.right ? currentCenterX - rect.right : 0;
+            const horizontal = distanceX(left.rect) - distanceX(right.rect);
+            if (horizontal) return horizontal;
+            const vertical = Math.abs(left.centerY - currentCenterY) - Math.abs(right.centerY - currentCenterY);
+            return vertical || distanceX(left.rect) - distanceX(right.rect);
+          });
+        if (candidates.length) {
+          event.preventDefault();
+          candidates[0].candidate.focus();
+          return true;
+        }
+      }
       const adjacent = direction < 0 ? row.previousElementSibling : row.nextElementSibling;
       if (!adjacent) return false;
 
