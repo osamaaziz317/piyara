@@ -260,7 +260,9 @@
 .entry-lines input { width: 100%; min-width: 65px !important; }
 .entry-lines td:has([data-line-input="rate"]) { min-width: 95px; }
 .entry-lines .entry-select { min-height: 39px; }
-.entry-lines .entry-line-amount { min-width: 90px; color: var(--ink); font-weight: 650; text-align: right; white-space: nowrap; }
+.entry-lines .entry-line-amount { min-width: 105px; color: var(--ink); font-weight: 650; text-align: right; white-space: nowrap; }
+.entry-lines .entry-line-discount { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; text-align: right; white-space: nowrap; }
+.entry-lines .entry-line-discount[hidden] { display: none; }
 .entry-totals-card {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(215px, .7fr);
@@ -342,6 +344,9 @@
 .entry-document-lines td:nth-child(2) { white-space: normal; }
 .entry-document-totals { display: grid; gap: 4px; width: min(280px, 100%); margin: 12px 0 14px auto; }
 .entry-document-totals > div { display: flex; justify-content: space-between; gap: 5px; padding: 5px 8px; background: #f6f9ff; }
+.entry-document-total-secondary { font-size: 13px; }
+.entry-document-total-label { font-weight: 650; }
+.entry-document-total-label .entry-urdu { display: block; font-size: 12px; font-weight: 600; }
 .entry-document-note { margin: 8px 0 14px; overflow-wrap: anywhere; }
 .entry-salesman-payments { display: grid; gap: 8px; margin: 14px 0; }
 .entry-salesman-payments header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; }
@@ -397,6 +402,10 @@
   #entry-print .entry-salesman-payments tr { break-inside: avoid; }
   #entry-print .entry-print-compact { max-width: 152mm; margin: 0 auto; font-size: 11px; }
   #entry-print .entry-print-compact :is(td, th) { padding: 4px 5px; font-size: 10.5px; }
+  #entry-print .entry-document-meta { gap: 5px 8px; margin: 6px 0 8px; }
+  #entry-print .entry-document-meta > div { padding: 4px 6px; }
+  #entry-print .entry-document-lines :is(th, td) { padding: 5px 6px; font-size: 11px; line-height: 1.25; }
+  #entry-print .entry-document-lines tr { break-inside: avoid; }
   #entry-print .entry-print-logo { width: auto; height: auto; max-height: 54px; max-width: 130px; margin-bottom: 10px; object-fit: contain; }
   #entry-print .entry-print-contact { margin-top: 15px; font-size: 10px; color: #35435a; }
   #entry-print dl > div { break-inside: avoid; }

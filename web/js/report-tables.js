@@ -158,10 +158,11 @@ function tradeTable(ui, { rows }, purchase) {
   const hasDiscount = rows.some(row => row.lines.some(line => Number(line.discountPercent) > 0));
   const columns = [['Date / Document', 'تاریخ / دستاویز'], [purchase ? 'Supplier / Warehouse' : 'Customer / Warehouse', purchase ? 'سپلائر / گودام' : 'گاہک / گودام'],
     ['Items · Qty × Rate', 'آئٹم · مقدار × نرخ'], ['Invoice total', 'بل کی کل رقم', true], ['Settled', 'ادا شدہ', true], balance];
-  return summary(ui, [
+  const summaries = [
     [purchase ? ['Purchases', 'خریداری'] : ['Sales', 'فروخت'], money(ui, gross)], [['Returns', 'واپسی'], money(ui, returned)],
     [purchase ? ['Net purchases', 'خالص خریداری'] : ['Net sales', 'خالص فروخت'], money(ui, gross - returned)],
-  ]) + table(ui, columns, rows.map(row => [ui.date(row.date) + `<div>${documentNumber(ui, row, 'inventory')}${kind(ui, row.kind)}</div>`,
+  ];
+  return summary(ui, summaries) + table(ui, columns, rows.map(row => [ui.date(row.date) + `<div>${documentNumber(ui, row, 'inventory')}${kind(ui, row.kind)}</div>`,
     entity(ui, row.party) + (row.location ? `<small class="report-cell-note">${entity(ui, row.location)}</small>` : ''),
     `<ul class="report-items">${row.lines.map((line, index) => `<li><span class="report-item-number">${index + 1}</span><div>${entity(ui, line.item)}${note(ui, `${quantity(line.quantity)} × ${ui.money(line.rate)}`)}
       ${hasDiscount && line.discountPercent > 0 ? note(ui, `Discount: ${quantity(line.discountPercent)}%`) : ''}

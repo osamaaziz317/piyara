@@ -12,6 +12,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from urllib.parse import unquote, urlsplit
 
@@ -53,6 +54,28 @@ def desktop_profile():
     if sys.platform == "win32":
         return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "FM Solutions" / "Prototype"
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "fm-solutions" / "prototype"
+
+
+def disable_print_headers(profile):
+    preferences_path = profile / "Default" / "Preferences"
+    preferences_path.parent.mkdir(parents=True, exist_ok=True)
+    preferences = json.loads(preferences_path.read_text(encoding="utf-8")) if preferences_path.exists() else {}
+    sticky = preferences.setdefault("printing", {}).setdefault("print_preview_sticky_settings", {})
+    app_state = json.loads(sticky.get("appState") or '{"version":2}')
+    app_state["isHeaderFooterEnabled"] = False
+    sticky["appState"] = json.dumps(app_state, separators=(",", ":"))
+
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=preferences_path.parent, delete=False
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            json.dump(preferences, temporary, separators=(",", ":"))
+        os.replace(temporary_path, preferences_path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 def control_windows_browser(process_id, action, size=None):
@@ -288,6 +311,7 @@ def main():
         profile = args.profile or desktop_profile()
         try:
             profile.mkdir(parents=True, exist_ok=True)
+            disable_print_headers(profile)
             server.browser = subprocess.Popen([
                 browser, f"--app={url}", f"--user-data-dir={profile.resolve()}",
                 "--no-first-run", "--no-default-browser-check", "--disable-background-mode",
