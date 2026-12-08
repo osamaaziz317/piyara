@@ -1,7 +1,7 @@
 import { calculateDocumentTotals } from "./demo.js";
-import { voucherLines, voucherLineTotal } from "./demo-accounting.js";
+import { lineDiscountPercentage, voucherLines, voucherLineTotal } from "./demo-accounting.js";
 import { masterDefinitions, masterGroups, renderMaster } from "./masters.js";
-import { feedbackSound, formatDateInput, parseDateInput, formatGroupedNumber, parseGroupedNumber } from "./ui.js";
+import { feedbackSound, formatDateInput, parseDateInput, formatGroupedNumber, negativeMoney, parseGroupedNumber } from "./ui.js";
 import {
   bilingual, button, enterAdvance, errors, field, findMatch, icon, listTable, makePage,
   optionList, printRecord, recordHistory, setupPicker, tabFields, textInput, urdu
@@ -133,7 +133,7 @@ function lookupControl(ui, label, name, value, rows, { required = false, placeho
 function accountDescription(ui, row) {
   if (row.salesmanId) return "Salesman · سیلز مین";
   if (!ui.demo.can("accounting", "financial") || row.balance == null) return row.accountType || "";
-  const value = ui.money(Math.abs(row.balance));
+  const value = row.balance < 0 ? negativeMoney(ui, row.balance) : ui.money(row.balance);
   return row.balance ? `${value} ${row.balance < 0 ? "Cr" : "Dr"}` : value;
 }
 
@@ -248,11 +248,14 @@ function documentMarkup(ui, record, def) {
   const kindName = ui.escape(def.title);
   const amount = value => ui.escape(ui.money(value, record.voucherLines ? record.precision : undefined));
   const items = record.lines?.length ? new Map(ui.demo.list("items").map(item => [String(item.id), item])) : new Map();
-  const lineRows = record.lines?.map(line => {
+  const hasLineDiscount = record.lines?.some(line => Number(line.discount) > 0);
+  const lineRows = record.lines?.map((line, index) => {
     const item = items.get(String(line.itemId));
-    return `<tr><td>${item ? bilingual(item, ui) : ui.escape(line.item || line.itemName || "Item")}</td>
-      <td>${ui.escape(line.quantity)}</td><td>${amount(line.rate)}</td><td>${amount(line.discount || 0)}</td>
-      <td>${ui.escape(line.tax || 0)}%</td><td>${amount(line.total ?? (line.quantity * line.rate))}</td></tr>`;
+    return `<tr><td class="entry-line-number"><span>${index + 1}</span></td>
+      <td>${item ? bilingual(item, ui) : ui.escape(line.item || line.itemName || "Item")}</td>
+      <td>${ui.escape(line.quantity)}</td><td>${amount(line.rate)}</td>
+      ${hasLineDiscount ? `<td>${line.discount > 0 ? `${lineDiscountPercentage(line)}%` : "—"}</td>` : ""}
+      <td>${amount(line.total ?? (line.quantity * line.rate))}</td></tr>`;
   }) || [];
   const ledgerFields = [
     ["Debit account", record.debitId], ["Credit account", record.creditId], ["Cash or bank account", record.cashId],
@@ -278,7 +281,8 @@ function documentMarkup(ui, record, def) {
     </dl>
     ${voucherLineMarkup(ui, record)}
     ${lineRows.length ? `<div class="table-wrap"><table class="data-table entry-table entry-document-lines">
-      <thead><tr><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Rate</th><th scope="col">Discount</th><th scope="col">Tax</th><th scope="col">Amount</th></tr></thead>
+      <thead><tr><th scope="col">No.</th><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Rate</th>
+        ${hasLineDiscount ? "<th scope=\"col\">Discount %</th>" : ""}<th scope="col">Total</th></tr></thead>
       <tbody>${lineRows.join("")}</tbody></table></div>` : ""}
     <div class="entry-document-totals">
       ${record.discount > 0 ? `<div><span>Invoice discount</span><strong>${amount(record.discount)}</strong></div>` : ""}
@@ -310,7 +314,7 @@ function renderDocument(section, kind, ui) {
   const initialRows = record => Array.isArray(record.lines) ? record.lines : [];
   const docList = () => {
     const records = ui.demo.documents(kind).slice();
-    return records.sort(compareDocumentNumbers);
+    return records.sort((left, right) => compareDocumentNumbers(right, left));
   };
 
   function print(record) {
@@ -496,11 +500,12 @@ function renderDocument(section, kind, ui) {
     ].join("") : "";
     const lineTable = trade ? `
       <section class="card entry-form-card entry-line-card">
-        <header class="entry-form-card-header"><div><h2>Items</h2><p class="muted">Select an item, then press Enter through quantity, rate${trade.damaged ? "" : ", discount and tax"}.</p></div>
+        <header class="entry-form-card-header"><div><h2>Items</h2><p class="muted">Select an item, then press Enter through quantity, rate${trade.damaged ? "" : " and discount"}.</p></div>
           ${button(ui, "line-add", "Add line", "plus", "secondary")}</header>
         <div class="table-wrap"><table class="data-table entry-table entry-lines">
-          <thead><tr><th scope="col">Item</th><th scope="col">Quantity</th><th scope="col">Rate</th>
-            ${trade.damaged ? "" : '<th scope="col">Discount</th><th scope="col">Tax %</th>'}<th scope="col">Amount</th><th scope="col"><span class="entry-visually-hidden">Remove line</span></th></tr></thead>
+          <thead><tr><th scope="col">SR</th><th scope="col">Item</th><th scope="col">Quantity</th><th scope="col">Rate</th>
+            ${trade.damaged ? "" : '<th scope="col">Discount %</th>'}<th scope="col">Total</th>
+            <th scope="col"><span class="entry-visually-hidden">Remove line</span></th></tr></thead>
           <tbody data-lines></tbody></table></div>
       </section>` : `
       <section class="card entry-form-card entry-line-card">
@@ -519,8 +524,7 @@ function renderDocument(section, kind, ui) {
         <div class="entry-totals">
           <div><span>Subtotal</span><strong data-total="subtotal"></strong></div>
           ${trade.damaged ? "" : `<div><label class="entry-totals-input"><span>Invoice discount</span>${textInput("discount", formatGroupedNumber(record.discount ?? 0), ui, 'type="text" data-money-input data-money-min="0" data-money-step="1" data-enter inputmode="decimal"')}</label></div>
-          <div><span>Line discounts</span><strong data-total="lineDiscount"></strong></div>
-          <div><span>Tax</span><strong data-total="tax"></strong></div>`}
+            <div><span>Line discounts</span><strong data-total="lineDiscount"></strong></div>`}
           <div class="entry-grand-total"><span>Grand total</span><strong data-total="total"></strong></div>
           ${trade.payment || kind === "sale" ? '<div><span>Remaining balance</span><strong data-total="balance"></strong></div>' : ""}
         </div>
@@ -614,11 +618,16 @@ function renderDocument(section, kind, ui) {
     function lineRows() {
       return selectLines().map(row => {
         const value = name => row.querySelector(`[data-line-input="${name}"]`)?.value ?? "";
+        const quantity = Number(value("quantity"));
+        const rate = Number(parseGroupedNumber(value("rate")));
+        const percent = Number(parseGroupedNumber(value("discountPercent")));
+        const factor = 10 ** precision;
+        const gross = Math.round((quantity * rate + Number.EPSILON) * factor) / factor;
         return {
           itemId: row.dataset.itemId || "",
-          quantity: Number(value("quantity")),
-          rate: Number(parseGroupedNumber(value("rate"))),
-          discount: Number(parseGroupedNumber(value("discount"))), tax: Number(value("tax"))
+          quantity, rate,
+          discount: Math.round((gross * percent / 100 + Number.EPSILON) * factor) / factor,
+          tax: Number(row.dataset.tax || 0),
         };
       }).filter(row => row.itemId);
     }
@@ -659,7 +668,7 @@ function renderDocument(section, kind, ui) {
       }
       const paidControl = get("paid");
       if (kind === "counter" && !paidControl.dataset.manual) paidControl.value = formatGroupedNumber(sums.total.toFixed(precision));
-      for (const name of ["subtotal", "lineDiscount", "tax", "total"]) setTotal(name, sums[name]);
+      for (const name of ["subtotal", "lineDiscount", "total"]) setTotal(name, sums[name]);
       setTotal("balance", Math.max(0, sums.total - Number(parseGroupedNumber(paidControl?.value || 0))));
       let index = 0;
       for (const row of selectLines()) {
@@ -688,25 +697,36 @@ function renderDocument(section, kind, ui) {
       const selected = Boolean(line.itemId);
       const row = document.createElement("tr");
       row.dataset.itemId = line.itemId || "";
+      row.dataset.tax = String(line.tax ?? 0);
       const label = item ? bilingual(item, ui) : '<span class="muted">Search items</span>';
       const valueInput = (key, placeholder, step, min = 0, max, required = false) => {
-        const money = key === "rate" || key === "discount";
-        const value = money ? formatGroupedNumber(line[key] ?? "") : line[key] ?? "";
+        const money = key === "rate" || key === "discountPercent";
+        const rawValue = key === "discountPercent" ? line.discountPercent ?? lineDiscountPercentage(line, 12) : line[key] ?? "";
+        const value = money ? formatGroupedNumber(rawValue) : rawValue;
         const constraints = money
-          ? `data-money-input data-money-min="${min}" data-money-step="${step}" ${max != null ? `data-money-max="${max}"` : ""}`
+          ? `data-money-input data-money-min="${min}" data-money-step="${key === "discountPercent" ? "any" : step}" ${max != null ? `data-money-max="${max}"` : ""}`
           : `min="${min}" step="${step}" ${max != null ? `max="${max}"` : ""}`;
         return `<input type="${money ? "text" : "number"}" inputmode="${money ? "decimal" : "numeric"}" ${constraints} data-enter data-line-input="${key}" aria-label="${placeholder}" ${required ? "required" : ""} ${selected ? "" : "disabled"}
           value="${ui.escape(value)}" placeholder="${placeholder === "Quantity" ? "0" : "0.00"}">`;
       };
-      row.innerHTML = `<td><button type="button" class="entry-select" data-enter data-line-item aria-label="Select item" aria-haspopup="dialog"><span data-selection>${label}</span>${icon(ui, "search", 16)}</button></td>
+      row.innerHTML = `<td class="entry-line-number"><span data-line-number></span></td>
+        <td><button type="button" class="entry-select" data-enter data-line-item aria-label="Select item" aria-haspopup="dialog"><span data-selection>${label}</span>${icon(ui, "search", 16)}</button></td>
         <td>${valueInput("quantity", "Quantity", 1, 1, null, true)}</td>
         <td>${valueInput("rate", "Rate", 1, 0, null, true)}</td>
-        ${trade.damaged ? "" : `<td>${valueInput("discount", "Line discount", 1)}</td><td>${valueInput("tax", "Tax percent", 1, 0, 100)}</td>`}
+        ${trade.damaged ? "" : `<td>${valueInput("discountPercent", "Discount %", 0.01, 0, 100)}</td>`}
         <td class="entry-line-amount" data-line-total>—</td>
         <td><button type="button" class="btn btn-ghost btn-icon" data-action="line-remove" aria-label="Remove item line" ${selected ? "" : "disabled"}>${icon(ui, "x", 16)}</button></td>`;
       lines.append(row);
+      updateLineNumbers();
       if (focus) row.querySelector("[data-line-item]").focus();
       return row;
+    }
+
+    function updateLineNumbers() {
+      if (!trade) return;
+      selectLines().forEach((row, index) => {
+        row.querySelector("[data-line-number]").textContent = String(index + 1);
+      });
     }
 
     function nextLine(row) {
@@ -723,6 +743,32 @@ function renderDocument(section, kind, ui) {
         const scrollBy = next.getBoundingClientRect().top - headerBottom - 12;
         if (scrollBy > 0) window.scrollBy({ top: scrollBy, behavior: "auto" });
       });
+    }
+
+    function moveLineFocus(event) {
+      const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+      if (!direction) return false;
+      const control = event.target.closest("[data-line-item], [data-line-input], [data-picker], [data-enter]");
+      if (!control || control.matches("textarea")) return false;
+      const row = control.closest("tr, [data-voucher-line]");
+      if (!row || !lines.contains(row)) return false;
+      const adjacent = direction < 0 ? row.previousElementSibling : row.nextElementSibling;
+      if (!adjacent) return false;
+
+      let target;
+      if (trade) {
+        target = control.hasAttribute("data-line-item")
+          ? adjacent.querySelector("[data-line-item]")
+          : [...adjacent.querySelectorAll("[data-line-input]")].find(input => input.dataset.lineInput === control.dataset.lineInput);
+      } else if (control.dataset.picker) {
+        target = [...adjacent.querySelectorAll("[data-picker]")].find(input => input.dataset.picker === control.dataset.picker);
+      } else if (control.name) {
+        target = [...adjacent.querySelectorAll("[data-enter]")].find(input => input.name === control.name);
+      }
+      if (!target || target.disabled) return false;
+      event.preventDefault();
+      target.focus();
+      return true;
     }
 
     function pickItem(control) {
@@ -751,7 +797,9 @@ function renderDocument(section, kind, ui) {
             quantity.value = "1";
             const manual = settings[`${trade.rate}PriceDefault`] === "manual";
             rate.value = manual ? "" : formatGroupedNumber(item[`${trade.rate}Price`] ?? 0);
-            for (const input of row.querySelectorAll('[data-line-input="discount"], [data-line-input="tax"]')) input.value = "";
+            row.dataset.tax = "0";
+            const discount = row.querySelector('[data-line-input="discountPercent"]');
+            if (discount) discount.value = "0";
           }
           updateTotals();
           trackDraft();
@@ -844,6 +892,7 @@ function renderDocument(section, kind, ui) {
         const line = target.closest("tr, [data-voucher-line]");
         const next = line.nextElementSibling || line.previousElementSibling;
         line.remove();
+        updateLineNumbers();
         if (!next) addLine({}, true);
         else next.querySelector(lineStart).focus();
         updateTotals();
@@ -892,9 +941,10 @@ function renderDocument(section, kind, ui) {
       trackDraft();
     });
     form.addEventListener("keydown", event => {
+      if (moveLineFocus(event)) return;
       if (event.key !== "Enter" || event.isComposing || event.shiftKey) return;
       const input = event.target;
-      if (trade && (input.matches('[data-line-input="tax"]') || (trade.damaged && input.matches('[data-line-input="rate"]')))) {
+      if (trade && (input.matches('[data-line-input="discountPercent"]') || (trade.damaged && input.matches('[data-line-input="rate"]')))) {
         event.preventDefault();
         if (input.reportValidity()) nextLine(input.closest("tr"));
         return;

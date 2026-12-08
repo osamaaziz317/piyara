@@ -71,6 +71,16 @@
 .report-method .report-urdu { display: inline; margin-inline-start: 4px; }
 .report-voucher-account + .report-voucher-account { margin-top: 5px; }
 .report-items { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.report-items li { display: grid; grid-template-columns: 30px minmax(0, 1fr); align-items: start; gap: 7px; }
+.report-item-number {
+  display: inline-flex;
+  min-height: 26px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
 .report-items .report-cell-note .report-urdu { display: inline; margin-inline: 3px; }
 
 @page report-portrait {

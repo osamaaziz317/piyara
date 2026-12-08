@@ -3,7 +3,7 @@ import {
   bilingual, button, enterAdvance, errors, field, findMatch, icon, listTable,
   makePage, optionList, printRecord, recordHistory, textInput, urdu
 } from "./entry-ui.js";
-import { formatGroupedNumber, parseGroupedNumber } from "./ui.js";
+import { formatGroupedNumber, negativeMoney, parseGroupedNumber } from "./ui.js";
 
 export const masterGroups = [
   {
@@ -134,7 +134,9 @@ function masterColumns(kind, ui) {
   const def = masterDefinitions[kind];
   const status = item => `<span class="chip entry-status ${item.active ? "entry-status-green" : "entry-status-gray"}">${item.active ? "Active" : "Inactive"}</span>`;
   const related = (section, id) => ui.demo.list(section).find(record => String(record.id) === String(id))?.name;
-  const balance = value => value ? `${ui.money(Math.abs(value))} ${value < 0 ? "Cr" : "Dr"}` : ui.money(0);
+  const balance = value => value
+    ? `${value < 0 ? negativeMoney(ui, value) : ui.money(value)} ${value < 0 ? "Cr" : "Dr"}`
+    : ui.money(0);
   const columns = [
     { label: "Code", cell: item => `<span class="entry-ref">${ui.escape(item.code)}</span>` },
     { label: "Name", cell: item => bilingual(item, ui) }

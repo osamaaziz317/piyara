@@ -179,8 +179,7 @@
 .entry-status:before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .entry-status-green { background: #e9f7f0; color: #196648; }
 .entry-status-gray { background: #edf1f7; color: #5b6a7d; }
-.entry-number,
-.entry-line-amount { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.entry-number { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .entry-low { color: #a3333d; font-weight: 750; }
 .entry-open-record { width: 31px; min-height: 29px; }
 .entry-empty-cell { padding: 25px 10px !important; text-align: center; color: var(--muted); }
@@ -241,16 +240,27 @@
 .entry-payment-terms :is(input, select) { width: 100%; }
 .entry-line-card { padding-bottom: 10px; }
 .entry-line-card .table-wrap { margin: 0 -1px; }
-.entry-lines th:first-child { width: 40%; }
-.entry-lines td:first-child { min-width: 130px; }
+.entry-lines th:nth-child(2) { width: 40%; }
+.entry-lines td:nth-child(2) { min-width: 130px; }
 .entry-lines :is(td, th):last-child { width: 37px; padding-inline: 1px; }
 .entry-lines :is(td, th) { padding-inline: 6px; }
 .entry-lines :is(td, th):first-child { padding-left: 6px; }
-.entry-lines .entry-line-amount { color: var(--ink); font-weight: 650; text-align: right; padding-right: 8px; }
+.entry-lines .entry-line-number,
+.entry-document-lines .entry-line-number { width: 44px; min-width: 44px; text-align: center; }
+.entry-line-number span {
+  display: inline-flex;
+  min-width: 27px;
+  min-height: 27px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
 .entry-lines input { width: 100%; min-width: 65px !important; }
 .entry-lines td:has([data-line-input="rate"]) { min-width: 95px; }
 .entry-lines .entry-select { min-height: 39px; }
-.entry-lines .entry-line-amount { min-width: 90px; }
+.entry-lines .entry-line-amount { min-width: 90px; color: var(--ink); font-weight: 650; text-align: right; white-space: nowrap; }
 .entry-totals-card {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(215px, .7fr);
@@ -329,6 +339,7 @@
 .entry-document-ref { display: grid; gap: 4px; justify-items: end; text-align: end; }
 .entry-document-lines { border: 1px solid var(--line); min-width: 430px; }
 .entry-document-lines td:not(:first-child) { white-space: nowrap; }
+.entry-document-lines td:nth-child(2) { white-space: normal; }
 .entry-document-totals { display: grid; gap: 4px; width: min(280px, 100%); margin: 12px 0 14px auto; }
 .entry-document-totals > div { display: flex; justify-content: space-between; gap: 5px; padding: 5px 8px; background: #f6f9ff; }
 .entry-document-note { margin: 8px 0 14px; overflow-wrap: anywhere; }

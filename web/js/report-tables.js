@@ -1,3 +1,5 @@
+import { negativeMoney } from './ui.js';
+
 export const kindLabels = {
   receipt: ['Cash receipt', 'نقد وصولی'], payment: ['Cash payment', 'نقد ادائیگی'],
   opening: ['Opening balance', 'ابتدائی بیلنس'], journal: ['Journal voucher', 'جرنل واؤچر'],
@@ -100,7 +102,9 @@ function voucherTable(ui, { rows, selected }) {
 }
 
 function ledgerTable(ui, { rows, opening: start, closing: end }) {
-  const ledgerBalance = value => money(ui, Math.abs(value)) + (value ? `<small class="report-cell-note">${label(ui, value < 0 ? credit : debit)}</small>` : '');
+  const ledgerBalance = value => `${value < 0
+    ? `<bdi dir="ltr">${ui.escape(negativeMoney(ui, value))}</bdi>`
+    : money(ui, value)}${value ? `<small class="report-cell-note">${label(ui, value < 0 ? credit : debit)}</small>` : ''}`;
   return summary(ui, [[opening, ledgerBalance(start)], [closing, ledgerBalance(end)]]) +
     table(ui, [date, voucher, ['Description', 'تفصیل'], debit, credit, balance], rows.map(row => [
       ui.date(row.date), code(ui, row.number), kind(ui, row.kind) + note(ui, row.narration),
@@ -151,6 +155,7 @@ function tradeTable(ui, { rows }, purchase) {
   const returnKind = purchase ? 'purchase-return' : 'sale-return';
   const returned = sum(rows.filter(row => row.kind === returnKind), 'total');
   const gross = sum(rows.filter(row => row.kind !== returnKind), 'total');
+  const hasDiscount = rows.some(row => row.lines.some(line => Number(line.discountPercent) > 0));
   const columns = [['Date / Document', 'تاریخ / دستاویز'], [purchase ? 'Supplier / Warehouse' : 'Customer / Warehouse', purchase ? 'سپلائر / گودام' : 'گاہک / گودام'],
     ['Items · Qty × Rate', 'آئٹم · مقدار × نرخ'], ['Invoice total', 'بل کی کل رقم', true], ['Settled', 'ادا شدہ', true], balance];
   return summary(ui, [
@@ -158,8 +163,9 @@ function tradeTable(ui, { rows }, purchase) {
     [purchase ? ['Net purchases', 'خالص خریداری'] : ['Net sales', 'خالص فروخت'], money(ui, gross - returned)],
   ]) + table(ui, columns, rows.map(row => [ui.date(row.date) + `<div>${documentNumber(ui, row, 'inventory')}${kind(ui, row.kind)}</div>`,
     entity(ui, row.party) + (row.location ? `<small class="report-cell-note">${entity(ui, row.location)}</small>` : ''),
-    `<ul class="report-items">${row.lines.map(line => `<li>${entity(ui, line.item)}${note(ui, `${quantity(line.quantity)} × ${ui.money(line.rate)}`)}
-      <small class="report-cell-note">${label(ui, ['Line total', 'آئٹم کی کل رقم'])} ${money(ui, line.total)}</small></li>`).join('')}</ul>`,
+    `<ul class="report-items">${row.lines.map((line, index) => `<li><span class="report-item-number">${index + 1}</span><div>${entity(ui, line.item)}${note(ui, `${quantity(line.quantity)} × ${ui.money(line.rate)}`)}
+      ${hasDiscount && line.discountPercent > 0 ? note(ui, `Discount: ${quantity(line.discountPercent)}%`) : ''}
+      <small class="report-cell-note">${label(ui, ['Line total', 'آئٹم کی کل رقم'])} ${money(ui, line.total)}</small></div></li>`).join('')}</ul>`,
     money(ui, row.total), money(ui, row.paid), money(ui, row.balance),
   ]));
 }

@@ -181,7 +181,7 @@ export function seed(client) {
   const masters = sampleMasters(tyres);
   const settings = defaultSettings();
   const documents = [];
-  const sequences = { purchase: tyres ? 480 : 1036, sale: tyres ? 380 : 1032, counter: 348, receipt: 0, payment: 0 };
+  const sequences = Object.fromEntries(Object.keys(DOCUMENT_TYPES).map((kind) => [kind, 0]));
 
   function add(kind, date, data) {
     const sequence = (sequences[kind] || 0) + 1;

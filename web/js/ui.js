@@ -82,6 +82,14 @@ export function money(value, currency = 'PKR', precision = 2) {
   }).format(Number(value) || 0);
 }
 
+export function negativeMoney(ui, value) {
+  const formatted = ui.money(Math.abs(value));
+  const separator = formatted.search(/\s/u);
+  return separator < 0
+    ? `-${formatted}`
+    : `${formatted.slice(0, separator)} -${formatted.slice(separator + 1)}`;
+}
+
 export function parseGroupedNumber(value) {
   return String(value ?? '').replace(/,/g, '').trim();
 }

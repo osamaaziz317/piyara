@@ -1,6 +1,6 @@
 import { DOCUMENT_TYPES } from './demo-seed.js';
 import { printRecord } from './entry-ui.js';
-import { parseDateInput } from './ui.js';
+import { negativeMoney, parseDateInput } from './ui.js';
 
 const route = 'accounting.ledger';
 const amount = new Intl.NumberFormat('en-PK', { maximumFractionDigits: 4 });
@@ -9,13 +9,6 @@ const reportMonth = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone:
 const dateText = value => `${value.slice(8, 10)}-${reportMonth.format(new Date(`${value}T00:00:00Z`)).toUpperCase()}-${value.slice(2, 4)}`;
 const shortDate = value => `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(2, 4)}`;
 const formatDateInput = value => value ? `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(0, 4)}` : '';
-function negativeMoney(ui, value) {
-  const formatted = ui.money(Math.abs(value));
-  const separator = formatted.search(/\s/u);
-  return separator < 0
-    ? `-${formatted}`
-    : `${formatted.slice(0, separator)} -${formatted.slice(separator + 1)}`;
-}
 
 const balanceSide = value => value > 0 ? 'Dr' : value < 0 ? 'Cr' : 'NIL';
 const balanceAmount = value => value ? `${value < 0 ? '-' : ''}${amount.format(Math.abs(value))}` : '';

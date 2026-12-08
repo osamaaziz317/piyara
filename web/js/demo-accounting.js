@@ -35,6 +35,11 @@ export function voucherLines(doc) {
   return doc.voucherLines ?? [doc];
 }
 
+export function lineDiscountPercentage(line, precision = 4) {
+  const gross = Number(line.gross ?? Number(line.quantity ?? 0) * Number(line.rate ?? 0));
+  return gross > 0 ? fixed(Number(line.discount ?? 0) / gross * 100, precision) : 0;
+}
+
 export function voucherLineTotal(kind, line, precision) {
   if (kind === 'opening' && norm(line.openingKind) === 'inventory') {
     const quantity = toMinor(numberValue(line.quantity, 'Opening quantity'));

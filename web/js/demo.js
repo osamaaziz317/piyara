@@ -68,7 +68,35 @@ function normalizeLegacyNumberPadding(data) {
       changed = true;
     }
   });
-  const mappedNumber = value => numberChanges.get(lower(value)) || value;
+  for (const [kind, definition] of Object.entries(DOCUMENT_TYPES)) {
+    if (definition.section !== 'inventory') continue;
+    const documents = data.documents.filter((doc) => doc.kind === kind);
+    const numberPrefix = typeof documents[0]?.number === 'string'
+      ? documents[0].number.match(/^(.*-)\d+$/)?.[1] : undefined;
+    if (documents.length && numberPrefix) {
+      documents.forEach((doc, index) => {
+        const number = `${numberPrefix}${index + 1}`;
+        if (doc.number !== number) {
+          numberChanges.set(lower(doc.number), number);
+          doc.number = number;
+          changed = true;
+        }
+      });
+    }
+    if (data.sequences[kind] !== documents.length) {
+      data.sequences[kind] = documents.length;
+      changed = true;
+    }
+  }
+  const mappedNumber = value => {
+    let number = value;
+    for (let index = 0; index < numberChanges.size; index += 1) {
+      const next = numberChanges.get(lower(number));
+      if (!next || next === number) break;
+      number = next;
+    }
+    return number;
+  };
   const updateDocumentReferences = value => {
     if (Array.isArray(value)) {
       value.forEach(updateDocumentReferences);

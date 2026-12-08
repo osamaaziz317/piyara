@@ -1,4 +1,4 @@
-import { cashStatementTotals, cashVoucherRows, inventoryReportRows, itemMovementTotals, ledgerTotals, profitTotals, trialTotals, voucherLines } from './demo-accounting.js';
+import { cashStatementTotals, cashVoucherRows, inventoryReportRows, itemMovementTotals, ledgerTotals, lineDiscountPercentage, profitTotals, trialTotals, voucherLines } from './demo-accounting.js';
 
 const option = ({ id, name, urdu, code }) => ({ id, name, urdu, code });
 const choices = rows => [...rows].map(option).sort((a, b) => (a.code || a.name).localeCompare(b.code || b.name, undefined, { numeric: true }));
@@ -84,6 +84,7 @@ function tradeReport(book, state, id, filters) {
       id: doc.id, number: doc.number, date: doc.date, kind: doc.kind, party: { name: doc.party, urdu: doc.partyUr },
       location: locations.get(doc.warehouseId), total: doc.total, paid: doc.paid, balance: doc.balance,
       lines: doc.lines.map(line => ({ item: items.get(line.itemId), quantity: line.quantity, rate: line.rate,
+        discountPercent: lineDiscountPercentage(line),
         total: Number((line.netAfterDiscount + line.taxAmount).toFixed(doc.precision ?? state.settings.decimalPrecision)) })),
     }));
   return { rows, options: { party: parties, warehouse: warehouses }, selected: { party, warehouse } };
