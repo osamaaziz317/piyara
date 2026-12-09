@@ -3,7 +3,7 @@ import { printRecord } from './entry-ui.js';
 import { negativeMoney, parseDateInput } from './ui.js';
 
 const route = 'accounting.ledger';
-const amount = new Intl.NumberFormat('en-PK', { maximumFractionDigits: 4 });
+const amount = new Intl.NumberFormat('en-PK', { maximumFractionDigits: 0 });
 const accountNameOrder = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
 const reportMonth = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' });
 const dateText = value => `${value.slice(8, 10)}-${reportMonth.format(new Date(`${value}T00:00:00Z`)).toUpperCase()}-${value.slice(2, 4)}`;

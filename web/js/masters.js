@@ -330,7 +330,8 @@ export function renderMaster(kind, ui) {
           </div>
         </div>`;
     } else {
-      const recordCode = record?.code || ui.demo.nextCode(kind);
+      const defaultAccountType = kind === "parties" ? (record?.accountType || "Customer") : undefined;
+      const recordCode = record?.code || ui.demo.nextCode(kind, defaultAccountType);
       const code = field("Code", textInput("code", recordCode, ui, record ? "readonly" : 'required maxlength="30" aria-describedby="entry-code-caption"'), { required: true });
       content.innerHTML = `<div class="entry-editor-code">${code}${record ? "" : '<small id="entry-code-caption" class="muted">Use the suggested code or enter your own.</small>'}</div>
         ${record ? recordHistory(ui, record) : ""}
@@ -350,6 +351,7 @@ export function renderMaster(kind, ui) {
     const nameField = content.querySelector('[name="name"]');
     const urduField = content.querySelector('[name="urdu"]');
     const codeField = content.querySelector('[name="code"]');
+    let suggestedCode = record ? "" : (codeField?.value || "");
     const duplicateScope = ["customers", "suppliers"].includes(kind) ? "parties" : kind;
     const otherRecords = view ? [] : ui.demo.list(duplicateScope)
       .filter(item => String(item.id) !== String(record?.id));
@@ -433,8 +435,16 @@ export function renderMaster(kind, ui) {
         if (event.target.matches('input[type="number"], input[data-money-input]')) event.target.select();
       });
       content.addEventListener("change", event => {
-        if (event.target.name !== "paymentTermsMode") return;
-        content.elements.namedItem("paymentTerms").disabled = event.target.value === "none";
+        if (event.target.name === "paymentTermsMode") {
+          content.elements.namedItem("paymentTerms").disabled = event.target.value === "none";
+        } else if (!record && kind === "parties" && event.target.name === "accountType") {
+          if (codeField.value.trim() === "" || codeField.value === suggestedCode) {
+            suggestedCode = ui.demo.nextCode(kind, event.target.value);
+            codeField.value = suggestedCode;
+            validateDuplicates();
+          }
+          ui.setDirty?.(original !== values());
+        }
       });
       content.addEventListener("input", event => {
         if (event.target === nameField || event.target === urduField || event.target === codeField) validateDuplicates();

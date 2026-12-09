@@ -21,6 +21,9 @@ const masterPrefixes = {
   parties: 'A', customers: 'C', suppliers: 'S', items: 'IT', cities: 'CITY', categories: 'CAT',
   units: 'UN', groups: 'GR', warehouses: 'WH', cash: 'CA', banks: 'BA', methods: 'PM', salesmen: 'SM',
 };
+const partyAccountPrefixes = {
+  Customer: 'C', Supplier: 'S', Expense: 'E', Income: 'R',
+};
 const accountPickerSections = ['financial', 'inventory', 'accounting'];
 const pickerSections = {
   parties: accountPickerSections, cash: accountPickerSections, banks: accountPickerSections,
@@ -139,6 +142,13 @@ function normalizeLegacyNumberPadding(data) {
         row.cityCode = code;
         changed = true;
       }
+    }
+  }
+  for (const row of data.masters.parties) {
+    const prefix = partyAccountPrefixes[row.accountType];
+    if (prefix && /^A-\d{1,12}$/i.test(clean(row.code))) {
+      row.code = draftCode(data, 'parties', row.accountType);
+      changed = true;
     }
   }
   return changed;
@@ -301,8 +311,15 @@ function collection(kind) {
   return ['customers', 'suppliers'].includes(kind) ? 'parties' : kind;
 }
 
-function draftCode(data, kind) {
-  const prefix = masterPrefixes[kind];
+function partyPrefix(kind, accountType) {
+  if (kind === 'customers') return masterPrefixes.customers;
+  if (kind === 'suppliers') return masterPrefixes.suppliers;
+  if (kind === 'parties') return partyAccountPrefixes[accountType] || masterPrefixes.parties;
+  return masterPrefixes[kind];
+}
+
+function draftCode(data, kind, accountType) {
+  const prefix = partyPrefix(kind, accountType);
   const rows = data.masters[collection(kind)];
   const numbers = rows.map(({ code }) => {
     if (!code.toUpperCase().startsWith(`${prefix}-`)) return 0;
@@ -352,7 +369,10 @@ function validateMaster(data, list, kind, values, previous) {
   const fields = ['code', 'name', 'urdu', 'active', ...(masterFields[list] || [])];
   const row = { ...previous, ...Object.fromEntries(fields.filter((field) => Object.hasOwn(values, field)).map((field) => [field, values[field]])) };
   row.id = previous?.id || getId(data, list);
-  row.code = clean(row.code || draftCode(data, kind));
+  const resolvedAccountType = list === 'parties'
+    ? (kind === 'customers' ? 'Customer' : kind === 'suppliers' ? 'Supplier' : (row.accountType || 'Customer'))
+    : undefined;
+  row.code = clean(row.code || draftCode(data, kind, resolvedAccountType));
   row.name = clean(row.name);
   row.urdu = clean(row.urdu);
   row.active = row.active !== false;
@@ -368,7 +388,7 @@ function validateMaster(data, list, kind, values, previous) {
     throw new Error(`A record with Urdu name ${row.urdu} already exists.`);
   }
   if (list === 'parties') {
-    row.accountType = kind === 'customers' ? 'Customer' : kind === 'suppliers' ? 'Supplier' : (row.accountType || 'Customer');
+    row.accountType = resolvedAccountType;
     if (!accountTypes.includes(row.accountType)) throw new Error('Select a valid account type.');
     if (previous && previous.accountType !== row.accountType && masterUsed(data, list, previous)) {
       throw new Error('An account type cannot change after it has an opening balance or transaction.');
@@ -800,8 +820,8 @@ export const demo = {
     return clone(salesmanPaymentHistory(bookFor(entry), entry.data.masters.methods, id));
   },
 
-  nextCode(kind) {
-    return draftCode(access('coding').entry.data, kind);
+  nextCode(kind, accountType) {
+    return draftCode(access('coding').entry.data, kind, accountType);
   },
 
   saveMaster(kind, record) {

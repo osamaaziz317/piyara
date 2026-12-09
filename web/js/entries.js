@@ -247,7 +247,7 @@ function documentMarkup(ui, record, def, options = {}) {
   const profile = ui.demo.profile();
   const thermalReceipt = options.thermalReceipt === true;
   const kindName = ui.escape(def.title);
-  const amount = value => ui.escape(ui.money(value, record.voucherLines ? record.precision : undefined));
+  const amount = value => ui.escape(ui.money(value, options.noDecimals ? 0 : (record.voucherLines ? record.precision : undefined)));
   const isInventoryDocument = Array.isArray(record.lines);
   const isBreakageDocument = ["breakage-receive", "breakage-dispatch"].includes(record.kind);
   const items = record.lines?.length ? new Map(ui.demo.list("items").map(item => [String(item.id), item])) : new Map();
@@ -257,20 +257,26 @@ function documentMarkup(ui, record, def, options = {}) {
     return `<tr><td class="entry-line-number"><span>${index + 1}</span></td>
       <td>${item ? bilingual(item, ui) : ui.escape(line.item || line.itemName || "Item")}</td>
       <td>${ui.escape(line.quantity)}</td><td>${amount(line.rate)}</td>
-      ${hasLineDiscount ? `<td>${line.discount > 0 ? `${lineDiscountPercentage(line)}%` : "—"}</td>` : ""}
+      ${hasLineDiscount ? `<td class="entry-line-discount-col">${line.discount > 0 ? `${lineDiscountPercentage(line)}%` : "—"}</td>` : ""}
       <td>${amount(line.total ?? (line.quantity * line.rate))}</td></tr>`;
   }) || [];
   const hasDiscount = hasLineDiscount || Number(record.discount) > 0;
   const actualTotal = record.subtotal ?? (record.lines || []).reduce((sum, line) =>
     sum + Number(line.gross ?? Number(line.quantity || 0) * Number(line.rate || 0)), 0);
   const lineDiscountTotal = record.lineDiscount ?? (record.lines || []).reduce((sum, line) => sum + Number(line.discount || 0), 0);
-  const discountedValue = Math.max(0, Number(actualTotal) - Number(lineDiscountTotal) - Number(record.discount || 0));
+  const totalDiscount = Number(lineDiscountTotal) + Number(record.discount || 0);
+  const warehouseField = isInventoryDocument && !thermalReceipt && record.warehouseId != null && record.warehouseId !== ""
+    ? (() => {
+      const row = rowsFor(ui, "warehouses", record.warehouseId).find(item => String(item.id) === String(record.warehouseId));
+      return `<div><dt>Warehouse</dt><dd>${row ? bilingual(row, ui) : "—"}</dd></div>`;
+    })()
+    : "";
   const ledgerFields = [
     ["Debit account", record.debitId], ["Credit account", record.creditId], ["Cash or bank account", record.cashId],
     ["From account", record.fromId], ["To account", record.toId], ["Payment method", record.methodId, "methods"],
     ["Warehouse", record.warehouseId, "warehouses"], ["Item", record.itemId, "items"]
   ].filter(([label, id]) => id != null && id !== "" && !(isInventoryDocument && label === "Cash or bank account")
-    && !(thermalReceipt && label === "Warehouse")).map(([label, id, collection = "ledger"]) => {
+    && !(isInventoryDocument && label === "Warehouse")).map(([label, id, collection = "ledger"]) => {
     const row = rowsFor(ui, collection, id).find(item => String(item.id) === String(id));
     return `<div><dt>${label}</dt><dd>${row ? bilingual(row, ui) : "—"}</dd></div>`;
   }).join("");
@@ -281,6 +287,7 @@ function documentMarkup(ui, record, def, options = {}) {
     </header>
     <dl class="entry-details-grid entry-document-meta">
       <div><dt>Date</dt><dd>${ui.escape(ui.date(record.date))}</dd></div>
+      ${warehouseField}
       ${party ? `<div><dt>Account</dt><dd>${bilingual(party, ui)}</dd></div>` : ""}
       ${record.reference ? `<div><dt>Reference</dt><dd dir="auto">${ui.escape(record.reference)}</dd></div>` : ""}
       ${record.dueDate && !isInventoryDocument ? `<div><dt>Due date</dt><dd>${ui.escape(ui.date(record.dueDate))}</dd></div>` : ""}
@@ -291,19 +298,19 @@ function documentMarkup(ui, record, def, options = {}) {
     ${voucherLineMarkup(ui, record)}
     ${lineRows.length ? `<div class="table-wrap"><table class="data-table entry-table entry-document-lines">
       <thead><tr><th scope="col">No.</th><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Rate</th>
-        ${hasLineDiscount ? `<th scope="col">${isBreakageDocument ? "Commission" : "Discount"} %</th>` : ""}<th scope="col">Total</th></tr></thead>
+        ${hasLineDiscount ? `<th scope="col" class="entry-line-discount-col">${isBreakageDocument ? "Commission" : "Discount"} %</th>` : ""}<th scope="col">Total</th></tr></thead>
       <tbody>${lineRows.join("")}</tbody></table></div>` : ""}
     <div class="entry-document-totals">
         ${thermalReceipt ? `
           ${hasDiscount ? `<div><span>Subtotal</span><strong>${amount(actualTotal)}</strong></div>
-            <div><span>Discount</span><strong>-${amount(lineDiscountTotal + Number(record.discount || 0))}</strong></div>` : ""}
+            <div><span>Discount</span><strong>-${amount(totalDiscount)}</strong></div>` : ""}
           ${Number(record.tax) > 0 ? `<div><span>Tax</span><strong>${amount(record.tax)}</strong></div>` : ""}
           <div class="entry-counter-total-line"><span>Total</span><strong>${amount(record.total ?? record.amount ?? 0)}</strong></div>
           ${Number(record.paid) > 0 && Number(record.paid) < Number(record.total) ? `<div><span>Paid</span><strong>${amount(record.paid)}</strong></div>` : ""}
           ${Number(record.balance) > 0 ? `<div><span>Balance</span><strong>${amount(record.balance)}</strong></div>` : ""}
         ` : isInventoryDocument ? `
         <div class="entry-document-total-secondary"><span class="entry-document-total-label"><strong>Total</strong></span><strong>${amount(actualTotal)}</strong></div>
-          ${hasDiscount ? `<div class="entry-document-total-secondary"><span class="entry-document-total-label"><strong>${isBreakageDocument ? "After commission" : "Discounted total"}</strong></span><strong>${amount(discountedValue)}</strong></div>` : ""}
+          ${hasDiscount ? `<div class="entry-document-total-secondary"><span class="entry-document-total-label"><strong>${isBreakageDocument ? "Total commission" : "Total discount"}</strong></span><strong>${amount(totalDiscount)}</strong></div>` : ""}
         ${record.paid > 0 ? `<div><span>Paid</span><strong>${amount(record.paid)}</strong></div>` : ""}
         <div><span class="entry-document-total-label"><strong>Total bill</strong></span><strong>${amount(record.total ?? record.amount ?? 0)}</strong></div>
       ` : `
@@ -343,11 +350,13 @@ function renderDocument(section, kind, ui) {
     if (!record || !allowed("print")) return;
     const profile = ui.demo.profile();
     const format = ui.demo.settings().invoiceFormat === "compact" ? "compact" : "standard";
-    const printClass = kind === "counter" ? "entry-print-counter-thermal" : `entry-print-${format}`;
+    const printClass = kind === "counter"
+      ? "entry-print-counter-thermal"
+      : `entry-print-${format}${trade ? " entry-print-inventory" : ""}`;
     const contact = [profile.address, profile.phone].filter(Boolean).map(ui.escape).join(" · ");
     const hasLogo = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(profile.logo || "");
     printRecord(`<div class="${printClass}">${hasLogo ? `<img class="entry-print-logo" src="${ui.escape(profile.logo)}" alt="">` : ""}
-      ${documentMarkup(ui, record, def, { thermalReceipt: kind === "counter" })}${contact ? `<p class="entry-print-contact">${contact}</p>` : ""}</div>`);
+      ${documentMarkup(ui, record, def, { thermalReceipt: kind === "counter", noDecimals: Boolean(trade) })}${contact ? `<p class="entry-print-contact">${contact}</p>` : ""}</div>`);
   }
 
   async function cancel(record, onDone) {

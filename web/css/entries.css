@@ -340,11 +340,14 @@
 .entry-document-header p .entry-urdu { margin-left: 6px; }
 .entry-document-ref { display: grid; gap: 4px; justify-items: end; text-align: end; }
 .entry-document-lines { border: 1px solid var(--line); min-width: 430px; }
+.entry-document-lines :is(th, td).entry-line-discount-col { text-align: center; }
 .entry-document-lines td:not(:first-child) { white-space: nowrap; }
 .entry-document-lines td:nth-child(2) { white-space: normal; }
 .entry-document-totals { display: grid; gap: 4px; width: min(280px, 100%); margin: 12px 0 14px auto; }
 .entry-document-totals > div { display: flex; justify-content: space-between; gap: 5px; padding: 5px 8px; background: #f6f9ff; }
-.entry-document-total-secondary { font-size: 13px; }
+.entry-document-total-secondary { font-size: 13px; color: var(--text); }
+.entry-document-total-secondary .entry-document-total-label,
+.entry-document-total-secondary strong { font-weight: 550; }
 .entry-document-total-label { font-weight: 650; }
 .entry-document-total-label .entry-urdu { display: block; font-size: 12px; font-weight: 600; }
 .entry-document-note { margin: 8px 0 14px; overflow-wrap: anywhere; }
@@ -432,12 +435,23 @@
     border: 0;
   }
   #entry-print .entry-print-counter-thermal .entry-document-lines :is(th, td) {
-    padding: 1px 2px;
+    padding: 2px 2px;
     font-size: 8.5px;
-    line-height: 1.05;
+    line-height: 1.15;
     border-bottom: 1px dotted #777;
     white-space: normal;
   }
+  #entry-print .entry-print-counter-thermal .entry-document-lines .entry-line-number {
+    width: 1%;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  #entry-print .entry-print-counter-thermal .entry-document-lines .entry-line-number span {
+    min-width: 17px;
+    min-height: 17px;
+    border-radius: 3px;
+  }
+  #entry-print .entry-print-counter-thermal .entry-document-lines .entry-names { line-height: 1.15; }
   #entry-print .entry-print-counter-thermal .entry-document-lines td:nth-child(2) { overflow-wrap: anywhere; }
   #entry-print .entry-print-counter-thermal .entry-document-totals {
     width: 100%;
@@ -477,6 +491,28 @@
   #entry-print .entry-document-meta { gap: 5px 8px; margin: 6px 0 8px; }
   #entry-print .entry-document-meta > div { padding: 4px 6px; }
   #entry-print .entry-document-lines :is(th, td) { padding: 5px 6px; font-size: 11px; line-height: 1.25; }
+  #entry-print .entry-print-inventory .entry-document-meta {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px 6px;
+    margin: 4px 0 6px;
+  }
+  #entry-print .entry-print-inventory .entry-document-meta > div { padding: 2.5px 6px; }
+  #entry-print .entry-print-inventory .entry-document-meta dt { font-size: 10.5px; }
+  #entry-print .entry-print-inventory .entry-document-meta dd { margin: 1px 0 0; font-size: 12px; }
+  #entry-print .entry-print-inventory .entry-document-meta .entry-names { line-height: 1.15; }
+  #entry-print .entry-print-inventory .entry-document-meta .entry-names .entry-urdu { font-size: 11px; line-height: 1.3; }
+  #entry-print .entry-print-inventory.entry-print-compact .entry-document-meta dt { font-size: 10px; }
+  #entry-print .entry-print-inventory.entry-print-compact .entry-document-meta dd { font-size: 10.5px; }
+  #entry-print .entry-print-inventory.entry-print-compact .entry-document-meta .entry-names .entry-urdu { font-size: 10.5px; }
+  #entry-print .entry-print-inventory .entry-document-lines :is(th, td) { padding: 2.5px 5px; font-size: 10.5px; line-height: 1.15; }
+  #entry-print .entry-print-inventory.entry-print-compact .entry-document-lines :is(th, td) { padding: 2px 4px; font-size: 10px; line-height: 1.12; }
+  #entry-print .entry-print-inventory .entry-document-lines .entry-line-number { width: 32px; min-width: 32px; }
+  #entry-print .entry-print-inventory .entry-document-lines .entry-line-number span { min-width: 20px; min-height: 20px; }
+  #entry-print .entry-print-inventory .entry-document-lines .entry-names { line-height: 1.15; }
+  #entry-print .entry-print-inventory .entry-document-lines .entry-names .entry-urdu { font-size: 12px; line-height: 1.35; }
+  #entry-print .entry-print-inventory .entry-document-totals { gap: 2px; margin: 8px 0 10px auto; }
+  #entry-print .entry-print-inventory .entry-document-totals > div { padding: 3px 7px; }
+  #entry-print .entry-document-total-secondary { color: #333; }
   #entry-print .entry-document-lines tr { break-inside: avoid; }
   #entry-print .entry-print-logo { width: auto; height: auto; max-height: 54px; max-width: 130px; margin-bottom: 10px; object-fit: contain; }
   #entry-print .entry-print-contact { margin-top: 15px; font-size: 10px; color: #35435a; }
