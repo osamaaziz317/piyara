@@ -1,4 +1,5 @@
 import { cashStatementTotals, cashVoucherRows, inventoryReportRows, itemMovementTotals, ledgerTotals, lineDiscountPercentage, profitTotals, trialTotals, voucherLines } from './demo-accounting.js';
+import { combinedTradeGroup, isCombinedTradeGroupMember } from './account-groups.js';
 
 const option = ({ id, name, urdu, code }) => ({ id, name, urdu, code });
 const choices = rows => [...rows].map(option).sort((a, b) => (a.code || a.name).localeCompare(b.code || b.name, undefined, { numeric: true }));
@@ -61,10 +62,13 @@ function inventoryReport(book, state, id, filters) {
     return { rows, options, selected: { warehouse } };
   }
   const items = choices(state.masters.items);
-  const item = selected(items, filters.item, items[0]?.id);
+  const item = selected(items, filters.item);
+  const units = new Map(state.masters.units.map(row => [row.code, option(row)]));
+  const itemRows = inventoryReportRows(book, state.masters.items, warehouse, true)
+    .map(row => ({ ...row, unitLabel: row.unit ? units.get(row.unit) || { name: row.unit } : null }));
   const data = item ? itemMovementTotals(book, item, { ...filters, warehouse }) : { rows: [], opening: 0, closing: 0 };
   const locations = new Map(warehouses.map(row => [row.id, row]));
-  return { ...data, rows: data.rows.map(row => ({ ...row, location: locations.get(row.warehouseId) })),
+  return { ...data, items: itemRows, rows: data.rows.map(row => ({ ...row, location: locations.get(row.warehouseId) })),
     options: { ...options, item: items }, selected: { warehouse, item } };
 }
 
@@ -114,10 +118,14 @@ export function buildReportData(book, state, id, filters) {
     case 'sub-trial-balance': {
       const data = trialTotals(book, filters.to);
       const groupNames = new Map(state.masters.groups.map(row => [row.name, row.urdu]));
-      const groups = data.groups.map(row => ({ id: row.name, name: row.name, urdu: groupNames.get(row.name) || groupTranslations[row.name] }));
+      const groups = [...data.groups.map(row => ({ id: row.name, name: row.name, urdu: groupNames.get(row.name) || groupTranslations[row.name] })),
+        combinedTradeGroup];
       const group = selected(groups, filters.group);
-      const rows = data.rows.filter(row => !group || row.group === group);
-      return { rows, groups: data.groups.filter(row => !group || row.name === group), options: { group: groups }, selected: { group } };
+      const combined = group === combinedTradeGroup.id;
+      const rows = data.rows.filter(row => !group || (combined ? isCombinedTradeGroupMember(row.group) : row.group === group));
+      const visibleGroupNames = new Set(rows.map(row => row.group));
+      return { rows, groups: data.groups.filter(row => !group || (combined ? visibleGroupNames.has(row.name) : row.name === group)),
+        options: { group: groups }, selected: { group } };
     }
     case 'profit-loss': {
       const year = Number(filters.year);

@@ -3,6 +3,8 @@ import { faq, guides, shortcuts } from './guides.js';
 import { renderSetup } from './setup.js';
 import { renderReports } from './reports.js';
 import { renderPartyLedger } from './party-ledger.js';
+import { creditMoney } from './ui.js';
+import { combinedTradeGroup, isCombinedTradeGroupMember } from './account-groups.js';
 
 const paymentStatuses = {
   overdue: 'Overdue',
@@ -30,7 +32,7 @@ function bindReportActions(page, ui, actions = {}) {
 }
 
 function trialFooter(ui, columns, debit, credit) {
-  return `<tfoot><tr><th scope="row" colspan="${columns - 2}">Total</th><td class="sp-number">${ui.money(debit)}</td><td class="sp-number">${ui.money(credit)}</td></tr></tfoot>`;
+  return `<tfoot><tr><th scope="row" colspan="${columns - 2}">Total</th><td class="sp-number">${ui.money(debit)}</td><td class="sp-number">${creditMoney(ui, credit)}</td></tr></tfoot>`;
 }
 
 function trialRows(ui, rows, grouped) {
@@ -40,7 +42,7 @@ function trialRows(ui, rows, grouped) {
     <td>${ui.escape(row.group || '—')}</td>
     ${grouped ? `<td>${ui.escape(row.accountType || '—')}</td>` : ''}
     <td class="sp-number">${row.debit ? ui.money(row.debit) : '—'}</td>
-    <td class="sp-number">${row.credit ? ui.money(row.credit) : '—'}</td>
+    <td class="sp-number">${row.credit ? creditMoney(ui, row.credit) : '—'}</td>
   </tr>`).join('') || emptyRow(grouped ? 6 : 5, 'There are no accounts in this view.');
 }
 
@@ -57,14 +59,14 @@ function renderTrial(ui, grouped = false) {
       <div class="sp-panel-heading"><h2>Group totals</h2></div>
       <div class="table-wrap"><table class="data-table">
         <thead><tr><th scope="col">Account group</th><th scope="col" class="sp-number">Debit</th><th scope="col" class="sp-number">Credit</th></tr></thead>
-        <tbody>${groups.map(group => `<tr><td><strong>${ui.escape(group.name)}</strong></td><td class="sp-number">${ui.money(group.debit)}</td><td class="sp-number">${ui.money(group.credit)}</td></tr>`).join('') || emptyRow(3, 'No account groups.')}</tbody>
+        <tbody>${groups.map(group => `<tr><td><strong>${ui.escape(group.name)}</strong></td><td class="sp-number">${ui.money(group.debit)}</td><td class="sp-number">${creditMoney(ui, group.credit)}</td></tr>`).join('') || emptyRow(3, 'No account groups.')}</tbody>
         ${trialFooter(ui, 3, debit, credit)}
       </table></div>
     </div>` : '';
   page.insertAdjacentHTML('beforeend', `
     ${stats(ui, [
       ['Total debit', ui.money(debit), 'book-open'],
-      ['Total credit', ui.money(credit), 'book-open'],
+      ['Total credit', creditMoney(ui, credit), 'book-open'],
       ['Difference', ui.money(difference), difference ? 'alert' : 'shield', difference ? 'Review account balances' : 'Debits and credits are balanced'],
     ])}
     ${controls}
@@ -72,7 +74,7 @@ function renderTrial(ui, grouped = false) {
       <div class="sp-panel-heading sp-responsive-heading">
         <div><h2>Account balances</h2></div>
         ${grouped ? `<div class="sp-filter-controls">
-          <label class="field sp-inline-field"><span class="sp-sr-only">Account group</span><select name="group">${options(ui, [['', 'All account groups'], ...groups.map(group => [group.name, group.name])], '')}</select></label>
+          <label class="field sp-inline-field"><span class="sp-sr-only">Account group</span><select name="group">${options(ui, [['', 'All account groups'], ...groups.map(group => [group.name, group.name]), [combinedTradeGroup.id, combinedTradeGroup.name]], '')}</select></label>
           <label class="field sp-inline-field"><span class="sp-sr-only">Account category</span><select name="category">${options(ui, [['', 'All account categories'], ...accountTypes.map(type => [type, type])], '')}</select></label>
         </div>` : ''}
       </div>
@@ -86,7 +88,9 @@ function renderTrial(ui, grouped = false) {
   const category = page.querySelector('[name=category]');
   const filter = () => {
     const table = page.querySelector('.sp-table-panel:last-child table');
-    const visibleRows = rows.filter(row => (!group.value || row.group === group.value) && (!category.value || row.accountType === category.value));
+    const visibleRows = rows.filter(row =>
+      (!group.value || (group.value === combinedTradeGroup.id ? isCombinedTradeGroupMember(row.group) : row.group === group.value)) &&
+      (!category.value || row.accountType === category.value));
     const sum = name => visibleRows.reduce((total, row) => total + row[name], 0);
     table.tBodies[0].innerHTML = trialRows(ui, visibleRows, grouped);
     table.tFoot.outerHTML = trialFooter(ui, columns, sum('debit'), sum('credit'));

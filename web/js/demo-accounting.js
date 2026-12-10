@@ -94,7 +94,14 @@ export function salesmanAccount({ id, code, name, urdu, active }) {
 
 function accountCatalog(state) {
   const groups = new Map(state.masters.groups.map((record) => [record.id, record.name]));
-  const parties = state.masters.parties.map((account) => ({ ...account, group: groups.get(account.groupId) || account.accountType || 'General Accounts' }));
+  const defaultPartyGroups = {
+    Customer: 'Trade Receivables', Supplier: 'Trade Payables',
+    Expense: 'Operating Expenses', Income: 'Other Income',
+  };
+  const parties = state.masters.parties.map((account) => ({
+    ...account,
+    group: groups.get(account.groupId) || defaultPartyGroups[account.accountType] || account.accountType || 'General Accounts',
+  }));
   const cash = state.masters.cash.map((account) => ({ ...account, group: 'Cash Accounts', accountType: 'Cash' }));
   const banks = state.masters.banks.map((account) => ({ ...account, group: 'Bank Accounts', accountType: 'Bank' }));
   const salesmen = state.masters.salesmen.map(salesmanAccount);
@@ -672,8 +679,11 @@ export function itemMovementTotals(book, itemId, { warehouse, stock, from, to })
         opening = running;
         continue;
       }
-      rows.push({ date: doc.date, number: doc.number, kind: doc.kind, warehouseId: movement.warehouseId,
-        quantity: toMajor(movement.quantity), balance: toMajor(running) });
+      rows.push({
+        id: doc.id, date: doc.date, number: doc.number, kind: doc.kind, warehouseId: movement.warehouseId,
+        party: doc.party, partyUr: doc.partyUr, partyId: doc.partyId,
+        quantity: toMajor(movement.quantity), balance: toMajor(running),
+      });
     }
   }
   return { opening: toMajor(opening), closing: toMajor(running), rows };

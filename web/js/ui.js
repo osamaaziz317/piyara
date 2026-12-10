@@ -90,6 +90,11 @@ export function negativeMoney(ui, value) {
     : `${formatted.slice(0, separator)} -${formatted.slice(separator + 1)}`;
 }
 
+export function creditMoney(ui, value) {
+  const amount = Math.abs(Number(value) || 0);
+  return amount ? negativeMoney(ui, -amount) : ui.money(0);
+}
+
 export function parseGroupedNumber(value) {
   return String(value ?? '').replace(/,/g, '').trim();
 }

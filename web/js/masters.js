@@ -41,6 +41,15 @@ function lookup(ui, kind, current) {
   return ui.demo.list(kind).filter(row => row.active || String(row.id) === String(current));
 }
 
+function defaultPartyGroupId(ui, accountType) {
+  const defaultGroups = {
+    Customer: "Trade Receivables", Supplier: "Trade Payables",
+    Expense: "Operating Expenses", Income: "Other Income"
+  };
+  const name = defaultGroups[accountType];
+  return name ? ui.demo.list("groups").find(group => group.name === name)?.id || "" : "";
+}
+
 function controlsFor(ui, kind, record = {}) {
   const def = masterDefinitions[kind];
   const settings = ui.demo.settings();
@@ -73,6 +82,7 @@ function controlsFor(ui, kind, record = {}) {
   };
 
   if (def.type === "party") {
+    const accountType = kind === "suppliers" ? "Supplier" : record.accountType || "Customer";
     return [
       name, nameUrdu,
       input("Country", "country", { value: ui.demo.profile().country || "Pakistan", extra: 'maxlength="60"' }),
@@ -84,8 +94,10 @@ function controlsFor(ui, kind, record = {}) {
           <small class="entry-field-hint" id="entry-city-caption"></small>`
       },
       input("Complete address", "address", { extra: 'maxlength="200" dir="auto"' }),
-      select("Account type", "accountType", choices(accountTypes), { required: true, value: "Customer" }),
-      select("Account group", "groupId", lookup(ui, "groups", record.groupId)),
+      select("Account type", "accountType", choices(accountTypes), { required: true, value: accountType }),
+      select("Account group", "groupId", lookup(ui, "groups", record.groupId), {
+        value: record.groupId || defaultPartyGroupId(ui, accountType)
+      }),
       money("Opening balance", "openingBalance"),
       select("Opening balance type", "openingType", choices(balanceTypes), { value: "Debit", required: true }),
       money("Credit limit", "creditLimit", settings.creditLimit ?? 0),
@@ -351,6 +363,8 @@ export function renderMaster(kind, ui) {
     const nameField = content.querySelector('[name="name"]');
     const urduField = content.querySelector('[name="urdu"]');
     const codeField = content.querySelector('[name="code"]');
+    let previousAccountType = content.querySelector('[name="accountType"]')?.value || "";
+    const groupField = content.querySelector('[name="groupId"]');
     let suggestedCode = record ? "" : (codeField?.value || "");
     const duplicateScope = ["customers", "suppliers"].includes(kind) ? "parties" : kind;
     const otherRecords = view ? [] : ui.demo.list(duplicateScope)
@@ -438,6 +452,10 @@ export function renderMaster(kind, ui) {
         if (event.target.name === "paymentTermsMode") {
           content.elements.namedItem("paymentTerms").disabled = event.target.value === "none";
         } else if (!record && kind === "parties" && event.target.name === "accountType") {
+          if (!groupField.value || groupField.value === defaultPartyGroupId(ui, previousAccountType)) {
+            groupField.value = defaultPartyGroupId(ui, event.target.value);
+          }
+          previousAccountType = event.target.value;
           if (codeField.value.trim() === "" || codeField.value === suggestedCode) {
             suggestedCode = ui.demo.nextCode(kind, event.target.value);
             codeField.value = suggestedCode;

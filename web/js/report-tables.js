@@ -1,4 +1,4 @@
-import { negativeMoney } from './ui.js';
+import { creditMoney, negativeMoney } from './ui.js';
 
 export const kindLabels = {
   receipt: ['Cash receipt', 'نقد وصولی'], payment: ['Cash payment', 'نقد ادائیگی'],
@@ -117,12 +117,12 @@ function trialTable(ui, { rows, groups, options }, grouped) {
   const debitTotal = sum(rows, 'debit');
   const creditTotal = sum(rows, 'credit');
   const headers = [['Code', 'کوڈ'], account, group, debit, credit];
-  return summary(ui, [[['Total debit', 'کل ڈیبٹ'], money(ui, debitTotal)], [['Total credit', 'کل کریڈٹ'], money(ui, creditTotal)],
+  return summary(ui, [[['Total debit', 'کل ڈیبٹ'], money(ui, debitTotal)], [['Total credit', 'کل کریڈٹ'], creditMoney(ui, creditTotal)],
     [['Difference', 'فرق'], money(ui, debitTotal - creditTotal)]]) + (grouped
-    ? table(ui, [group, debit, credit], groups.map(row => [entity(ui, names.get(row.name)), money(ui, row.debit), money(ui, row.credit)]),
-      [label(ui, total), money(ui, debitTotal), money(ui, creditTotal)]) + `<h3 class="report-table-title">${label(ui, ['Account balances', 'کھاتوں کے بقایا جات'])}</h3>` : '') +
-    table(ui, headers, rows.map(row => [code(ui, row.code), entity(ui, row), entity(ui, names.get(row.group)), optionalMoney(ui, row.debit), optionalMoney(ui, row.credit)]),
-      [label(ui, total), '', '', money(ui, debitTotal), money(ui, creditTotal)]);
+    ? table(ui, [group, debit, credit], groups.map(row => [entity(ui, names.get(row.name)), money(ui, row.debit), creditMoney(ui, row.credit)]),
+      [label(ui, total), money(ui, debitTotal), creditMoney(ui, creditTotal)]) + `<h3 class="report-table-title">${label(ui, ['Account balances', 'کھاتوں کے بقایا جات'])}</h3>` : '') +
+    table(ui, headers, rows.map(row => [code(ui, row.code), entity(ui, row), entity(ui, names.get(row.group)), optionalMoney(ui, row.debit), row.credit ? creditMoney(ui, row.credit) : '']),
+      [label(ui, total), '', '', money(ui, debitTotal), creditMoney(ui, creditTotal)]);
 }
 
 function profitTable(ui, data) {
@@ -145,10 +145,45 @@ function stockTable(ui, { rows }, valued) {
 }
 
 function itemTable(ui, data) {
-  const columns = [date, voucher, ['Movement', 'اندراج کی قسم'], warehouse, ['In', 'آمد', true], ['Out', 'اخراج', true], ['Stock balance', 'باقی اسٹاک', true]];
-  return summary(ui, [[['Opening stock', 'ابتدائی اسٹاک'], quantity(data.opening)], [['Closing stock', 'اختتامی اسٹاک'], quantity(data.closing)]]) +
-    table(ui, columns, data.rows.map(row => [ui.date(row.date), code(ui, row.number), kind(ui, row.kind), entity(ui, row.location),
-      row.quantity > 0 ? quantity(row.quantity) : '', row.quantity < 0 ? quantity(-row.quantity) : '', quantity(row.balance)]));
+  const selectedItem = data.items.find(row => row.id === data.selected.item);
+  if (!selectedItem) {
+    const columns = [
+      ['Code', 'کوڈ'], item, ['Unit', 'اکائی'], ['Usable stock', 'قابل استعمال اسٹاک', true],
+      ['Damaged stock', 'خراب اسٹاک', true], ['Usable value', 'قابل استعمال مالیت', true],
+      ['Damaged value', 'خراب مالیت', true], ['Total value', 'کل مالیت', true],
+    ];
+    const rows = data.items.map(row => [
+      code(ui, row.code),
+      `<button class="sp-text-link report-item-ledger-link" type="button" data-item-ledger-select="${ui.escape(row.id)}"
+        aria-label="View ledger for ${ui.escape(row.name)}">${entity(ui, row)}</button>`,
+      entity(ui, row.unitLabel), quantity(row.quantity), quantity(row.damaged), money(ui, row.value), money(ui, row.damagedValue),
+      money(ui, row.value + row.damagedValue),
+    ]);
+    return `<p class="report-item-ledger-hint">${label(ui, ['Select an item to view its full movement history and related parties.', 'آئٹم کی مکمل نقل و حرکت اور متعلقہ پارٹیوں کی تفصیل کے لیے آئٹم منتخب کریں۔'])}</p>` +
+      table(ui, columns, rows, [label(ui, total), '', '',
+        quantity(sum(data.items, 'quantity')), quantity(sum(data.items, 'damaged')),
+        money(ui, sum(data.items, 'value')), money(ui, sum(data.items, 'damagedValue')),
+        money(ui, sum(data.items, 'value') + sum(data.items, 'damagedValue'))]);
+  }
+  const columns = [
+    date, voucher, ['Movement', 'اندراج کی قسم'], ['Party', 'پارٹی'], warehouse,
+    ['In', 'آمد', true], ['Out', 'اخراج', true], ['Stock balance', 'باقی اسٹاک', true],
+  ];
+  return `<div class="report-item-ledger-heading">
+    <button class="btn btn-secondary no-print" type="button" data-item-ledger-clear>${label(ui, ['All items', 'تمام آئٹمز'])}</button>
+    ${entity(ui, selectedItem)}
+  </div>` +
+    summary(ui, [
+      [['Opening stock', 'ابتدائی اسٹاک'], quantity(data.opening)],
+      [['Closing stock', 'اختتامی اسٹاک'], quantity(data.closing)],
+      [['Usable stock value', 'قابل استعمال مالیت'], money(ui, selectedItem.value)],
+      [['Damaged stock value', 'خراب مال کی مالیت'], money(ui, selectedItem.damagedValue)],
+    ]) +
+    table(ui, columns, data.rows.map(row => [
+      ui.date(row.date), documentNumber(ui, row, 'inventory'), kind(ui, row.kind),
+      row.party ? label(ui, [row.party, row.partyUr]) : '', entity(ui, row.location),
+      row.quantity > 0 ? quantity(row.quantity) : '', row.quantity < 0 ? quantity(-row.quantity) : '', quantity(row.balance),
+    ]));
 }
 
 function tradeTable(ui, { rows }, purchase) {

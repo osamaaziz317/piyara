@@ -27,6 +27,7 @@ const filterLabels = {
 
 const allOptions = {
   account: ['All cash and bank accounts', 'تمام نقد اور بینک کھاتے'], party: ['All parties', 'تمام پارٹیاں'],
+  item: ['All items', 'تمام آئٹمز'],
   warehouse: ['All warehouses', 'تمام گودام'], group: ['All account groups', 'تمام کھاتہ گروپ'],
   kind: ['All document types', 'دستاویزات کی تمام اقسام'], voucher: ['All vouchers', 'تمام واؤچرز'],
 };
@@ -181,6 +182,20 @@ function workspace(ui, host, entry, state) {
     }, { once: true });
     printRecord(preview.firstElementChild.outerHTML);
   };
+  if (id === 'item-ledger') {
+    preview.addEventListener('click', event => {
+      const selectItem = event.target.closest('[data-item-ledger-select]');
+      if (selectItem) {
+        controls.item.value = selectItem.dataset.itemLedgerSelect;
+        update();
+        return;
+      }
+      if (event.target.closest('[data-item-ledger-clear]')) {
+        controls.item.value = '';
+        update();
+      }
+    });
+  }
   const reportFilters = host.querySelector('.report-filters');
   reportFilters.addEventListener('change', () => update());
   reportFilters.addEventListener('keydown', event => {

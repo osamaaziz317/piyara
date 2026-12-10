@@ -30,6 +30,9 @@
 .report-filter { flex: 1 1 137px; min-width: 0; }
 .report-filter :is(input, select) { min-width: 0; width: 100%; }
 .report-filter .report-urdu { line-height: 1.55; }
+.report-item-ledger-hint { margin: 0 0 10px; color: #435875; font-size: .84rem; }
+.report-item-ledger-link { display: inline-flex; align-items: center; text-align: start; }
+.report-item-ledger-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; font-size: 1.05rem; font-weight: 700; }
 .report-print { height: auto; min-height: 42px; margin-inline-start: auto; }
 .report-print .report-urdu { color: inherit; line-height: 1.45; }
 .report-print kbd { color: inherit; background: #ffffff20; border-color: #ffffff60; }
