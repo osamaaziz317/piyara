@@ -1,21 +1,23 @@
-"""Run the FM Solutions desktop prototype with an isolated browser profile."""
+"""Run FM Solutions with a local PostgreSQL database and desktop browser window."""
 
 import argparse
+import getpass
 import hmac
 import json
 import mimetypes
 import os
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+from decimal import Decimal
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
-
 
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 ADDRESS = "127.0.0.1"
@@ -79,7 +81,16 @@ def disable_print_headers(profile):
 
 
 def control_windows_browser(process_id, action, size=None):
-    from ctypes import WINFUNCTYPE, POINTER, Structure, byref, create_unicode_buffer, sizeof, windll, wintypes
+    from ctypes import (
+        POINTER,
+        WINFUNCTYPE,
+        Structure,
+        byref,
+        create_unicode_buffer,
+        sizeof,
+        windll,
+        wintypes,
+    )
 
     user32 = windll.user32
     windows = []
@@ -233,7 +244,74 @@ class PrototypeHandler(BaseHTTPRequestHandler):
         if not head_only:
             self.wfile.write(body)
 
+    def serve_api(self):
+        import psycopg
+
+        from shop import api
+        from shop.db import dumps
+
+        if (
+            self.headers.get("Host") != self.server.host_header
+            or self.headers.get("Origin") != self.server.origin
+            or self.headers.get("Content-Type", "").split(";")[0] != "application/json"
+            or self.headers.get("X-FM-Request") != "desktop"
+        ):
+            self.send_error(403)
+            return
+        cookie = None
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 128 * 1024 * 1024:
+                raise ValueError("Invalid request size.")
+            jar = SimpleCookie()
+            jar.load(self.headers.get("Cookie", ""))
+            session = jar.get(f"fm_session_{self.server.server_port}")
+            payload = json.loads(self.rfile.read(size), parse_float=Decimal)
+            if not isinstance(payload, dict):
+                raise TypeError("Expected an API request object.")
+            if payload.get("op") == "claimOwner":
+                claim = payload.pop("claim", "")
+                if not getattr(self.server, "owner_setup", None) or not hmac.compare_digest(
+                    claim, self.server.owner_setup
+                ):
+                    raise PermissionError("Open the desktop launcher to set the first owner password.")
+            result, status, cookie = api.request(payload, session.value if session else "")
+            if payload.get("op") == "claimOwner" and status == 200:
+                self.server.owner_setup = None
+        except PermissionError as error:
+            result, status = {"error": str(error)}, 403
+        except api.Conflict as error:
+            result, status = {"error": str(error)}, 409
+        except (KeyError, ValueError, TypeError, IndexError, ArithmeticError) as error:
+            result, status = {"error": str(error)}, 400
+        except psycopg.IntegrityError:
+            result, status = (
+                {"error": "This record conflicts with an existing record. Check its number and references."},
+                409,
+            )
+        except psycopg.Error:
+            result, status = (
+                {"error": "Database request failed. Check the PostgreSQL service and retry."},
+                503,
+            )
+        body = dumps(result).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        if cookie is not None:
+            suffix = "" if cookie else "; Max-Age=0"
+            self.send_header(
+                "Set-Cookie",
+                f"fm_session_{self.server.server_port}={cookie}; HttpOnly; SameSite=Strict; Path=/api{suffix}",
+            )
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
+        if self.path == "/api":
+            self.serve_api()
+            return
         server = self.server
         browser = server.browser
         if (
@@ -283,11 +361,54 @@ class PrototypeHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Open the FM Solutions Windows desktop prototype.")
-    parser.add_argument("--no-launch", action="store_true", help="Serve a browser preview without opening a window.")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Loopback port (default {DEFAULT_PORT}).")
+    parser = argparse.ArgumentParser(description="Open FM Solutions and its PostgreSQL books.")
+    parser.add_argument(
+        "--no-launch", action="store_true", help="Serve a browser preview without opening a window."
+    )
+    parser.add_argument(
+        "--port", type=int, default=DEFAULT_PORT, help=f"Loopback port (default {DEFAULT_PORT})."
+    )
     parser.add_argument("--profile", type=Path, help="Override the desktop browser profile directory.")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("init-db", help="Initialize or upgrade the configured database")
+    importer = commands.add_parser("import-fm-solutions", help="Import an FM-001 backup into empty books")
+    importer.add_argument("backup", type=Path)
+    importer.add_argument("--check", action="store_true", help="Validate and roll back the import")
+    commands.add_parser("set-owner-password", help="Set the local shop owner's password")
     args = parser.parse_args()
+    try:
+        import psycopg
+
+        from shop.db import business, check_schema, connect, initialize
+        from shop.importer import import_file, set_owner
+    except ImportError as error:
+        env_python = Path(__file__).resolve().parent / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if sys.prefix == sys.base_prefix and env_python.is_file():
+            os.execv(env_python, [str(env_python), *sys.argv])
+        parser.exit(1, f"Install requirements.txt in the project environment first. {error}\n")
+    try:
+        with connect() as conn:
+            if args.command == "init-db":
+                initialize(conn)
+                print("Database schema ready.")
+                return
+            check_schema(conn)
+            if args.command == "import-fm-solutions":
+                result = import_file(conn, args.backup, args.check)
+                print("Validated." if args.check else "Imported.", json.dumps(result))
+                return
+            if args.command == "set-owner-password":
+                password = getpass.getpass("New owner password: ")
+                if password != getpass.getpass("Confirm password: "):
+                    raise ValueError("Passwords differ.")
+                print("Owner login:", set_owner(conn, password))
+                return
+            shop = business(conn)
+            owner_ready = conn.execute(
+                "SELECT 1 FROM staff WHERE id=%s AND password_hash IS NOT NULL", (shop["owner_id"],)
+            ).fetchone()
+    except (ValueError, KeyError, TypeError, OSError, psycopg.Error) as error:
+        parser.exit(1, f"Could not open FM Solutions books. {error}\n")
 
     browser = None if args.no_launch else installed_browser()
     if not browser and not args.no_launch:
@@ -296,11 +417,12 @@ def main():
     try:
         server = PrototypeServer(args.port, bool(browser))
     except OSError as error:
-        parser.exit(1, f"Could not start the prototype on port {args.port}. {error}\n")
+        parser.exit(1, f"Could not start FM Solutions on port {args.port}. {error}\n")
 
     with server:
         url = server.origin + "/"
         print(f"FM Solutions is available at {url}", flush=True)
+        server.owner_setup = secrets.token_urlsafe(32) if browser and not owner_ready else None
         if not browser:
             try:
                 server.serve_forever()
@@ -312,11 +434,17 @@ def main():
         try:
             profile.mkdir(parents=True, exist_ok=True)
             disable_print_headers(profile)
-            server.browser = subprocess.Popen([
-                browser, f"--app={url}", f"--user-data-dir={profile.resolve()}",
-                "--no-first-run", "--no-default-browser-check", "--disable-background-mode",
-                f"--window-size={INITIAL_LOGIN_WINDOW_SIZE[0]},{INITIAL_LOGIN_WINDOW_SIZE[1]}",
-            ])
+            server.browser = subprocess.Popen(
+                [
+                    browser,
+                    "--app=" + url + ("#owner-setup=" + server.owner_setup if server.owner_setup else ""),
+                    f"--user-data-dir={profile.resolve()}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-background-mode",
+                    f"--window-size={INITIAL_LOGIN_WINDOW_SIZE[0]},{INITIAL_LOGIN_WINDOW_SIZE[1]}",
+                ]
+            )
         except OSError as error:
             parser.exit(1, f"Could not open the FM Solutions desktop window. {error}\n")
 

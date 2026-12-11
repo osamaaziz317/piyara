@@ -1,39 +1,60 @@
 # FM Solutions
 
-Windows desktop prototype for wholesale management and accounting, developed for FM Solutions by Fahad Masood. Contact 0326 3833835.
+Desktop application for wholesale management and accounting, developed for FM Solutions by Fahad Masood. Contact 0326 3833835.
 
-## Run the prototype
+## Install and run
 
-Use Python 3.10 or newer and an installed copy of Microsoft Edge or Google Chrome. Run the command for your operating system from the project folder.
+FM Solutions stores its books, users, sessions and preferences in a dedicated PostgreSQL database. The Python launcher serves the interface on loopback and opens Edge or Chrome. Install Python 3.12, PostgreSQL 18 (including the supplied `pg_trgm` extension), and Edge or Chrome on the workstation.
 
-**Linux terminal**
+**Linux**
 
-```bash
-python3 app.py
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python app.py
 ```
 
 **Windows PowerShell**
 
 ```powershell
-py -3 app.py
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe app.py
 ```
 
-The launcher opens a dedicated application window and stops its local server when the window closes. To use a standard browser window, add `--no-launch` to your command, then open [the local preview](http://127.0.0.1:8765/). Leave the terminal running during the preview.
+On the first desktop launch after import, choose and confirm the shop owner's password. The app opens the workspace and displays the owner's username. In **Setup → Users & permissions**, assign new passwords to imported staff. The old backup contains staff identities and permissions but omits their passwords. To reset the owner from the workstation, run `python app.py set-owner-password` using the project environment.
 
-| Preview access | Username | Password |
-| --- | --- | --- |
-| Administrator | `admin` | `demo123` |
-| Clerk | `clerk` | `demo123` |
+### Configure a new workstation
 
-Choose **BIFMA Traders** to explore a plastic wholesaler or **Karachi Tyre Wholesale** to explore a tyre wholesaler. Both businesses accept these demo credentials. Use **Sign out or switch business** from the user menu. The clerk account can enter transactions and browse the masters allowed by its permissions. Sign in as the administrator to review balances, late payments, and Setup.
+1. Install and start a local PostgreSQL service. As its administrator, run `createuser --pwprompt fm_solutions_shop` and `createdb --owner=fm_solutions_shop fm_solutions`. Use this dedicated database for FM Solutions.
+2. Set `FM_SOLUTIONS_DATABASE_URL` to the connection string, for example `host=127.0.0.1 port=5432 dbname=fm_solutions user=fm_solutions_shop`. PostgreSQL can read the password from the OS user's libpq password file. Alternatively, put the connection string in `%LOCALAPPDATA%/FM Solutions/database.dsn` on Windows or `~/.local/share/fm-solutions/database.dsn` on Linux (under `XDG_DATA_HOME` when set). Restrict credentials and backups to the workstation owner.
+3. Run the import below using the project environment. For browser preview use `python app.py --no-launch` and open the printed address. First configure the owner with the desktop launcher or the terminal command above.
 
-## Set up the Super Admin and add staff
+On the configured Linux shop computer, PostgreSQL runs as the user service `fm-solutions-postgresql.service`. Check it with `systemctl --user status fm-solutions-postgresql` or start it with `systemctl --user start fm-solutions-postgresql`. Its data directory and private Unix socket are under `~/.local/share/fm-solutions/`. The launcher reads `database.dsn` there automatically. For the backup commands below, pass the connection string from that file to `--dbname` and use the same socket and port for recovery.
 
-1. Select your business and sign in with its current administrator account. Fresh demos use `admin` / `demo123`.
-2. Open **Setup → Users & permissions → Set up Super Admin**. Enter your current administrator password, then choose and confirm your own new password. The form shows the username, normally `superadmin`. Each business has its own Super Admin.
-3. The app switches to the Super Admin account. Built-in demo accounts that still use `demo123` are deactivated for this business.
-4. In **Users & permissions**, choose **New user**. Enter the employee's username and initial password. Choose **Clerk** and select the sections and actions the employee needs. Choose **Administrator** for full administrative access.
-5. Anyone signed in can choose **Change password** from the user menu at the top right and set their own password.
+### Import existing books
+
+In the old app, sign in to the **FM-001** workspace in the profile holding the shop records. Finish any pending entries and download the JSON file from **Setup → Backup and restore**. Close the old app before cutover. Keep a copy of this export.
+
+```sh
+python app.py init-db
+python app.py import-fm-solutions "/path/to/FM-Backup-FM-001.json" --check
+python app.py import-fm-solutions "/path/to/FM-Backup-FM-001.json"
+```
+
+The preview exercises the import in a transaction and rolls it back. Import accepts business FM-001 into empty books, keeps original record IDs and numbers, and rebuilds journals, inventory valuations and allocations. An existing business prevents a second import. To compare migrated invoices, balances, open invoices and warehouse valuations against the legacy rules, run `python tests/reconcile.py "/path/to/FM-Backup-FM-001.json"` with Node.js 22 available. Node is used only for the comparison.
+
+### Back up and recover
+
+**Setup → Backup and restore** exports one business as JSON. Restoring replaces its books in a single transaction and preserves current sign-ins and user credentials. The schedule fields store preferences. For a complete database backup, including staff access, use the PostgreSQL tools with your configured connection details:
+
+```sh
+pg_dump --format=custom --file=fm-solutions.dump --dbname=fm_solutions
+createdb --owner=fm_solutions_shop fm_solutions_recovery
+pg_restore --exit-on-error --no-owner --dbname=fm_solutions_recovery fm-solutions.dump
+```
+
+Supply the source connection's host, port and role for these commands. Restore as the database owner into the empty recovery database. Point a separate app instance at that database, compare its balances and invoices, and then select it for recovery. Keep backup copies outside the source repository.
 
 ## Try a workflow
 
@@ -49,11 +70,9 @@ Open **Reports → Financial reports** or **Inventory reports** and select a rep
 
 Use Tab and Shift+Tab to move between controls. Use Enter to advance or choose, Esc to close a dialog or working section, F2 or Ctrl+F to search, F3 to add, F4 to edit, F5 to refresh, F6 or Ctrl+S to save, F7 to print, and F8 to delete or cancel where your role permits. Ctrl+K opens workspace search. Ctrl+Page Up and Ctrl+Page Down switch open working sections. The **Window** menu can also switch sections and close them together.
 
-## Prototype architecture
+## Application architecture
 
-- `app.py` serves the interface on the local loopback address and starts Edge or Chrome in application mode. The dedicated browser profile keeps demonstration data across launches. The Windows app window centers around the sign-in card and maximizes after sign-in.
-- `web/js/app.js` owns navigation and session presentation. Entry, accounting, dashboard, Setup and Help views use the service in `web/js/demo.js`. The interface uses English and Urdu together, with right-to-left fields and system Urdu font fallbacks.
-- `web/js/demo-accounting.js` simulates balanced journal postings, inventory valuation and invoice allocation independently of screen rendering. The default fiscal year runs July through June. Credit receipts apply to a referenced invoice first, then to the oldest eligible open invoices. Weighted average is the default stock valuation setting.
-- Demo service records and accounts are partitioned by business in the browser profile. Keep the same profile and port to reopen the same demonstration data. Backup and restore in Setup operate on one business. The browser profile contains sample records and demo credentials. Use fictional business data and dummy credentials here.
-
-This delivery covers Phase 1. The desktop window, local sample repository and service boundaries support evaluation before production database, synchronized multi-device access, authentication, licensing and Windows installer work. Backup scheduling is represented as a saved preference.
+- The desktop launcher opens a same-origin local API. Business reads and writes go through Python and Psycopg. Sessions live in PostgreSQL and the browser receives an opaque session cookie.
+- SQL migrations under `shop/migrations` define the source documents, ordered lines, stock movements, ledger, settlement allocations, audit records and staff accounts. Apply migrations with `python app.py init-db`.
+- Each posting locks the business row, assigns the next number, validates and writes the document, and commits its accounting and audit effects together. Earlier edits replay later documents in date and posting order. Request keys protect retries and record revisions detect stale saves.
+- The July–June fiscal year, invoice-specific receipt allocation, FIFO and weighted-average valuations, and English/Urdu views follow the existing workflows. The local browser profile controls presentation. Opening another profile or changing the preview port accesses the same configured database after sign-in.

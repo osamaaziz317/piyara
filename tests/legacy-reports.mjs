@@ -1,5 +1,5 @@
-import { cashStatementTotals, cashVoucherRows, inventoryReportRows, itemMovementTotals, ledgerTotals, lineDiscountPercentage, profitTotals, trialTotals, voucherLines } from './demo-accounting.js';
-import { combinedTradeGroup, isCombinedTradeGroupMember } from './account-groups.js';
+import { cashStatementTotals, cashVoucherRows, inventoryReportRows, itemMovementTotals, ledgerTotals, lineDiscountPercentage, profitTotals, trialTotals, voucherLines } from './legacy-accounting.mjs';
+import { combinedTradeGroup, isCombinedTradeGroupMember } from '../web/js/account-groups.js';
 
 const option = ({ id, name, urdu, code }) => ({ id, name, urdu, code });
 const choices = rows => [...rows].map(option).sort((a, b) => (a.code || a.name).localeCompare(b.code || b.name, undefined, { numeric: true }));

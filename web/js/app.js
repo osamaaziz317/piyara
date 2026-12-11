@@ -1,5 +1,4 @@
-import {demo, MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH} from './demo.js';
-import {voucherLines} from './demo-accounting.js';
+import {demo, refreshSession, MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH} from './demo.js';
 import {date, money, today, escape, element, icon, mark, modal, confirm, toast, feedbackSound, formatDateInput, parseDateInput, formatGroupedNumber, parseGroupedNumber} from './ui.js';
 import {documentRoute, renderDashboard, typeLabel} from './dashboard.js';
 import {renderEntries} from './entries.js';
@@ -130,14 +129,6 @@ function formattedMoney(value, precision) {
     return money(value);
   }
 }
-function remember(key, value) {
-  const name = `fm.login.${key}`;
-  if (value === undefined) return localStorage.getItem(name) || '';
-  if (value) localStorage.setItem(name, value);
-  else localStorage.removeItem(name);
-  return value;
-}
-
 function stopLoginResize() {
   if (loginResizeFrame) cancelAnimationFrame(loginResizeFrame);
   loginResizeFrame = 0;
@@ -192,7 +183,6 @@ function renderLogin() {
           <p class="inline-error" role="alert" hidden></p>
           <button class="btn btn-primary login-submit" type="submit">Sign in ${icon('arrow-right', 17)}</button>
         </form>
-        <div class="demo-login"><span><strong>Demo account</strong> · admin / demo123</span><button type="button" class="link-button" data-demo>Use demo</button></div>
       </section>
     </div>`);
   app.replaceChildren(formView);
@@ -212,26 +202,13 @@ function renderLogin() {
   };
   const form = formView.querySelector('form');
   const {username, password, business, remember: saveName} = form.elements;
-  if (clients.some(client => client.id === remember('business'))) business.value = remember('business');
-  username.value = remember('username');
+  username.value = demo.remembered();
   saveName.checked = Boolean(username.value);
   const error = form.querySelector('.inline-error');
   const submit = form.querySelector('[type="submit"]');
-  const demoButton = formView.querySelector('[data-demo]');
-  const updateDemoHint = () => {
-    demoButton.parentElement.hidden = demo.hasSuperAdmin(business.value);
-  };
-  updateDemoHint();
   loginResizeFrame = requestAnimationFrame(() => {
     loginResizeFrame = requestAnimationFrame(resizeLoginWindow);
   });
-  business.addEventListener('change', updateDemoHint);
-  demoButton.onclick = () => {
-    username.value = 'admin';
-    password.value = 'demo123';
-    error.hidden = true;
-    submit.focus();
-  };
   formView.querySelector('[data-password]').onclick = event => {
     const button = event.currentTarget;
     const showing = password.type === 'password';
@@ -249,14 +226,12 @@ function renderLogin() {
   form.onsubmit = async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const controls = [...form.elements, demoButton];
+    const controls = [...form.elements];
     controls.forEach(control => { control.disabled = true; });
     form.setAttribute('aria-busy', 'true');
     error.hidden = true;
     try {
-      await demo.signIn(business.value, username.value, password.value);
-      remember('username', saveName.checked ? username.value : '');
-      remember('business', saveName.checked ? business.value : '');
+      await demo.signIn(business.value, username.value, password.value, saveName.checked);
       stopLoginResize();
       await desktopResizeQueue.catch(() => {});
       let resizeFailure = null;
@@ -469,8 +444,6 @@ function createTab(route, params = {}) {
     go, params, demo, toast, confirm, icon, escape, date, today, modal,
     money: formattedMoney,
     refresh: () => refreshTab(tab),
-    canSwitchSession: () => mayDiscard([...opened.values()]),
-    switchSession,
     setActions: actions => { tab.actions = actions; },
     setDirty: dirty => { tab.dirty = Boolean(dirty); }
   };
@@ -567,14 +540,8 @@ async function closeAllTabs() {
 async function signOut() {
   const tabs = [...opened.values()];
   if (tabs.some(tab => tab.dirty) && !(await mayDiscard(tabs))) return;
-  demo.signOut();
+  await demo.signOut();
   renderLogin();
-}
-
-function switchSession(route) {
-  const session = demo.session();
-  if (session && remember('business') === session.clientId) remember('username', session.username);
-  renderShell(route);
 }
 
 function openPasswordChange() {
@@ -723,7 +690,7 @@ async function windowAction(action) {
   if (action === 'close-window') {
     if (!(await mayDiscard([...opened.values()]))) return;
     opened.forEach(tab => { tab.dirty = false; });
-    demo.signOut();
+    await demo.signOut();
   }
   if (action === 'restore' && document.fullscreenElement) await document.exitFullscreen();
   if (desktop.windowToken) {
@@ -762,13 +729,6 @@ function openSearch() {
       })));
     }
   }
-  if (demo.can('financial') || demo.can('inventory')) {
-    entries.push(...demo.documents().filter(document => sectionsAllowed(documentRoute(document.kind))).map(document => ({
-      primary: document.number, detail: `${typeLabel(document.kind)} · ${date(document.date)}`, symbol: 'file-text', route: documentRoute(document.kind), id: document.id,
-      match: [document.number, typeLabel(document.kind), ...voucherLines(document)
-        .flatMap(line => [line.reference, line.narration, line.party, line.partyUr])].filter(Boolean).join(' ')
-    })));
-  }
   const normalize = value => value.normalize('NFC').toLocaleLowerCase('en-PK');
   entries.forEach(entry => entry.match = normalize(entry.match));
   let selected = -1;
@@ -781,9 +741,23 @@ function openSearch() {
     go(result.route, {id: result.id});
   }
 
-  function renderResults() {
+  let searchNumber = 0;
+  async function renderResults() {
+    const request = ++searchNumber;
     const words = normalize(input.value).trim().split(/\s+/).filter(Boolean);
     matches = words.length ? entries.filter(entry => words.every(word => entry.match.includes(word))).slice(0, 16) : [];
+    if (words.length && matches.length < 16 && (demo.can('financial') || demo.can('inventory'))) {
+      let documents;
+      try {
+        documents = (await demo.browsePage({search:input.value, size:16-matches.length})).rows;
+      } catch (error) {
+        if (request === searchNumber) list.textContent = error.message;
+        return;
+      }
+      if (request !== searchNumber) return;
+      matches.push(...documents.map(d => ({primary:d.number,detail:typeLabel(d.kind)+' · '+date(d.date),
+        symbol:'file-text',route:documentRoute(d.kind),id:d.id})));
+    }
     selected = -1;
     list.innerHTML = matches.length ? matches.map((entry, index) => `
       <button type="button" class="global-result" data-index="${index}">
@@ -898,10 +872,56 @@ setInterval(() => {
     toast('Session ended. Sign in to continue.', 'info');
   } else updateClock();
 }, 1000);
-if (demo.session()) {
-  renderShell();
-  resizeDesktopWindow({action: 'maximize'}).catch(failure => {
-    console.error(failure);
-    toast(failure.message, 'error');
-  });
-} else renderLogin();
+function renderFirstOwner(claim) {
+  const view = element('main','login-view',`
+    <section class="login-form-side">
+      <h1>Set your shop owner password</h1>
+      <p>Your FM Solutions books are ready. Choose the password you will use to manage the shop.</p>
+      <form class="login-form">
+        <label class="field">Owner password<input required type="password" name="password" minlength="8" maxlength="256" autocomplete="new-password"></label>
+        <label class="field">Confirm password<input required type="password" name="confirm" autocomplete="new-password"></label>
+        <p class="inline-error" role="alert"></p>
+        <button class="btn btn-primary" type="submit">Open FM Solutions</button>
+      </form>
+    </section>`);
+  app.replaceChildren(view);
+  const form = view.querySelector('form');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try {
+      if (form.password.value !== form.confirm.value) throw new Error('Passwords differ.');
+      const session = await demo.claimOwner(claim,form.password.value);
+      history.replaceState(null,'',location.pathname);
+      renderShell();
+      toast('Owner sign-in: '+session.username);
+      resizeDesktopWindow({action:'maximize'}).catch(error => toast(error.message,'error'));
+    } catch (error) { form.querySelector('[role=alert]').textContent = error.message; }
+    finally { button.disabled = false; }
+  };
+}
+
+async function startApplication() {
+  try {
+    await refreshSession();
+  } catch (error) {
+    app.textContent = 'Could not open the PostgreSQL workspace. '+error.message+' Reopen the app after restoring the connection.';
+    return;
+  }
+  setInterval(() => {
+    if (shell) refreshSession(true).catch(error => console.error(error.message));
+  }, 5000);
+  if (demo.session()) {
+    renderShell();
+    resizeDesktopWindow({action: 'maximize'}).catch(failure => {
+      console.error(failure);
+      toast(failure.message, 'error');
+    });
+  } else {
+    const claim = new URLSearchParams(location.hash.slice(1)).get('owner-setup');
+    if (claim) renderFirstOwner(claim);
+    else renderLogin();
+  }
+}
+startApplication();

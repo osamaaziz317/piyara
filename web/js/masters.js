@@ -306,7 +306,7 @@ export function renderMaster(kind, ui) {
     const confirmed = await ui.confirm(`Delete ${record.name} (${record.code})?`, { title: "Delete master record", danger: true, confirmLabel: "Delete record" });
     if (!confirmed) return;
     try {
-      ui.demo.removeMaster(kind, record.id);
+      await ui.demo.removeMaster(kind, record.id, record.updatedAt ?? null);
       opened?.close();
       table.render();
       ui.toast(`${record.name} deleted.`);
@@ -383,7 +383,7 @@ export function renderMaster(kind, ui) {
       return !message;
     }
 
-    function save() {
+    async function save() {
       const name = content.elements.namedItem("name");
       name.value = name.value.trim();
       if (!view) validateDuplicates();
@@ -401,9 +401,9 @@ export function renderMaster(kind, ui) {
         }
       }
       values.active = values.active === "true";
-      if (record) values.id = record.id;
+      if (record) Object.assign(values, {id: record.id, expectedUpdatedAt: record.updatedAt ?? null});
       try {
-        ui.demo.saveMaster(kind, values);
+        await ui.demo.saveMaster(kind, values);
         ui.setDirty?.(false);
         modal.close();
         table.render();

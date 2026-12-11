@@ -114,7 +114,7 @@ export function enterAdvance(event, container, finalAction) {
 
 export function listTable(ui, {
   title = "Search records", searchPlaceholder = "Search by name or code", initialQuery = "",
-  columns, rows, value, match, row, onSelect, onOpen, extraFilter, extraToolbar = "",
+  columns, rows, loadPage, value, match, row, onSelect, onOpen, extraFilter, extraToolbar = "",
   empty = "No records match your search.", pageSize = PAGE_SIZE
 }) {
   const root = document.createElement("section");
@@ -162,21 +162,39 @@ export function listTable(ui, {
     onSelect?.(selected);
   }
 
-  function render(reset = false) {
+  let requestNumber = 0;
+  async function render(reset = false) {
     if (reset) page = 0;
-    const data = rows().filter(record => match(input.value, record) && (!extraFilter || extraFilter(root, record)));
-    const pages = Math.max(1, Math.ceil(data.length / pageSize));
+    const request = ++requestNumber;
+    let remote;
+    if (loadPage) {
+      previous.disabled = next.disabled = true;
+      try {
+        remote = await loadPage(input.value, page, pageSize, root);
+      } catch (error) {
+        if (request === requestNumber) {
+          visible = [];
+          body.replaceChildren();
+          count.textContent = error.message;
+        }
+        return;
+      }
+      if (request !== requestNumber) return;
+    }
+    const data = remote?.rows ?? rows().filter(record => match(input.value, record) && (!extraFilter || extraFilter(root, record)));
+    const total = remote?.total ?? data.length;
+    const pages = Math.max(1, Math.ceil(total / pageSize));
     page = Math.min(page, pages - 1);
     const offset = page * pageSize;
-    visible = data.slice(offset, offset + pageSize);
+    visible = remote ? data : data.slice(offset, offset + pageSize);
     const selected = visible.find(item => value(item) === selectedId);
     selectedId = selected ? value(selected) : null;
     onSelect?.(selected || null);
     body.innerHTML = visible.length ? visible.map((record, index) => `
       <tr tabindex="0" data-row="${index}"${value(record) === selectedId ? ' class="is-selected"' : ""}>${row(record)}</tr>
     `).join("") : `<tr><td class="entry-empty-cell" colspan="${columns.length}">${ui.escape(empty)}</td></tr>`;
-    count.textContent = data.length
-      ? `Showing ${offset + 1}–${offset + visible.length} of ${data.length}`
+    count.textContent = total
+      ? `Showing ${offset + 1}–${offset + visible.length} of ${total}`
       : "0 records";
     previous.disabled = page === 0;
     next.disabled = page >= pages - 1;

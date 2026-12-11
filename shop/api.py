@@ -1,0 +1,266 @@
+"""Same-origin desktop API. Every request reads or commits one PostgreSQL transaction."""
+
+import hmac
+from uuid import UUID
+
+from . import commands, queries, reports, security
+from .books import accounts
+from .db import (
+    FINANCIAL,
+    WORKSPACE_ID,
+    add_event,
+    business,
+    connect,
+    fingerprint,
+    js,
+    masters,
+)
+from .importer import load_workspace, snapshot
+
+WRITES = {
+    "saveDocument",
+    "cancelDocument",
+    "saveMaster",
+    "removeMaster",
+    "restore",
+    "saveSettings",
+    "saveProfile",
+    "saveUser",
+    "changePassword",
+}
+
+
+class Conflict(ValueError):
+    pass
+
+
+def bootstrap(conn, b, s):
+    user = s["details"] if s else None
+    client = {k: b["profile"].get(k, "") for k in ("id", "name", "urdu", "city")}
+    return {
+        "clients": [client],
+        "remembered": b["remembered"],
+        "session": security.session_info(s),
+        "revision": b["revision"],
+        "profile": b["profile"] if user else None,
+        "settings": b["settings"] if user else None,
+        "grants": {
+            k: [a for a in security.ACTIONS if security.allowed(user, k, a)]
+            for k in (*security.SECTIONS, "help", "window")
+        }
+        if user
+        else {},
+        "reports": [
+            r
+            for r in (security.MONEY_REPORTS | security.READ_REPORTS | {"voucher-printing"})
+            if security.can_report(user, r)
+        ]
+        if user
+        else [],
+        "salesmanAccess": bool(user and queries.can_salesman(user)),
+    }
+
+
+def read(conn, b, u, op, args):
+    if op == "list":
+        return queries.master_list(conn, u, *args)
+    if op == "browse":
+        return queries.browse(conn, u, *args)
+    if op == "dashboard":
+        return queries.dashboard(conn, u, b, *args)
+    if op == "stockFor":
+        if not any(security.allowed(u, s) for s in ("coding", "financial", "inventory")):
+            raise PermissionError("Stock access denied.")
+        item, warehouse, *damaged = args
+        return (
+            queries.stocks(conn, warehouse).get((item, bool(damaged and damaged[0])), {}).get("quantity", 0)
+        )
+    if op in ("nextCode", "nextNumber"):
+        security.require(
+            u, "coding" if op == "nextCode" else "financial" if args[0] in FINANCIAL else "inventory"
+        )
+        return (
+            commands.next_code(conn, *args) if op == "nextCode" else commands.next_number(conn, b, *args)[1]
+        )
+    if op == "paymentPayees":
+        security.require(u, "financial")
+        return queries.master_list(conn, u, "parties") + [
+            r for r in accounts(masters(conn)).values() if r.get("salesmanId")
+        ]
+    if op == "salesmanPayments":
+        if not queries.can_salesman(u):
+            raise PermissionError("Salesman payment access denied.")
+        return queries.salesman(conn, *args)
+    if op == "reportData":
+        if not security.can_report(u, args[0]):
+            raise PermissionError("Report access denied.")
+        return reports.report(conn, b, args[0], args[1] if len(args) > 1 else {})
+    if op == "cashStatement":
+        security.require(u, "reports")
+        return queries.cash_rows(conn)
+    if op in ("ledger", "profit", "trialBalance", "overdue"):
+        security.require(u, "accounting")
+        if op == "profit":
+            return reports.report(conn, b, "profit-loss", {"year": args[0] if args else ""})
+        return {"ledger": queries.ledger, "trialBalance": queries.trial, "overdue": queries.overdue}[op](
+            conn, *args
+        )
+    security.require(u, "setup")
+    if op == "snapshot":
+        return snapshot(conn, b)
+    if op == "users":
+        return [
+            dict(r["details"], needsPassword=r["needs"])
+            for r in conn.execute(
+                "SELECT details,password_hash IS NULL AS needs FROM staff ORDER BY username"
+            )
+        ]
+    if op in ("audit", "loginHistory"):
+        return [
+            r["details"]
+            for r in conn.execute(
+                "SELECT details FROM event WHERE kind=%s ORDER BY position DESC",
+                ("audit" if op == "audit" else "login",),
+            )
+        ]
+    raise ValueError("Unknown API operation.")
+
+
+def write(conn, b, s, op, args, token):
+    u = s["details"]
+    if op == "saveDocument":
+        return commands.save_doc(conn, b, u, *args)
+    if op == "cancelDocument":
+        return commands.save_doc(conn, b, u, None, {"id": args[0], "expectedUpdatedAt": args[1]}, cancel=True)
+    if op == "saveMaster":
+        return commands.save_master(conn, b, u, *args)
+    if op == "removeMaster":
+        return commands.save_master(
+            conn, b, u, args[0], {"id": args[1], "expectedUpdatedAt": args[2]}, remove=True
+        )
+    if op == "saveUser":
+        return commands.save_user(conn, b, u, *args)
+    if op in ("saveSettings", "saveProfile"):
+        return commands.settings_edit(conn, b, u, args[0], op == "saveProfile")
+    if op == "restore":
+        security.require(u, "setup")
+        return load_workspace(conn, args[0], restore_by=u)
+    if op == "changePassword":
+        old, new = args
+        if old == new or not security.matches(old, s["password_hash"]):
+            raise ValueError("Check the current password and choose a new password.")
+        conn.execute("UPDATE staff SET password_hash=%s WHERE id=%s", (security.password_hash(new), u["id"]))
+        conn.execute(
+            "DELETE FROM sessions WHERE staff_id=%s AND token_hash<>%s", (u["id"], security.token_hash(token))
+        )
+        add_event(conn, u, "Changed password", u["username"])
+        return security.session_info(s)
+    raise ValueError("Unknown write operation.")
+
+
+def request(payload, token):
+    op, args = payload["op"], payload.get("args", [])
+    if not isinstance(op, str) or not isinstance(args, list):
+        raise TypeError("Invalid request.")
+    cookie = None
+    with connect() as conn:
+        mutating = op in WRITES or op in ("signIn", "signOut", "claimOwner")
+        if not mutating:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        b = business(conn, lock=mutating)
+        s = security.session(conn, token, b["settings"])
+        if op == "bootstrap":
+            result = bootstrap(conn, b, s)
+        elif op == "status":
+            result = {"sessionId": str(s["public_id"]) if s else None, "revision": b["revision"]}
+        elif op == "claimOwner":
+            if conn.execute(
+                "SELECT 1 FROM staff WHERE id=%s AND password_hash IS NOT NULL", (b["owner_id"],)
+            ).fetchone():
+                raise Conflict("The owner account has already been configured.")
+            from .importer import set_owner
+
+            username = set_owner(conn, args[0])
+            b = business(conn)
+            identity = conn.execute("SELECT details FROM staff WHERE username=%s", (username,)).fetchone()[
+                "details"
+            ]
+            cookie = security.start_session(conn, identity)
+            result = bootstrap(conn, b, security.session(conn, cookie, b["settings"]))
+        elif op == "signIn":
+            cid, name, password, remember = args
+            name = str(name).strip()[:80]
+            row = (
+                conn.execute("SELECT * FROM staff WHERE lower(username)=lower(%s)", (name,)).fetchone()
+                if cid == WORKSPACE_ID
+                else None
+            )
+            ok = row and row["details"]["active"] and security.matches(password, row["password_hash"])
+            identity = row["details"] if ok else {"username": name, "name": name}
+            add_event(conn, identity, "Success" if ok else "Failed", b["profile"]["name"], kind="login")
+            add_event(conn, identity, "Signed in" if ok else "Failed login", b["profile"]["name"])
+            if not ok:
+                return {"error": "The username or password is incorrect."}, 401, None
+            if token:
+                conn.execute("DELETE FROM sessions WHERE token_hash=%s", (security.token_hash(token),))
+            cookie = security.start_session(conn, identity)
+            conn.execute("UPDATE business SET remembered=%s", (identity["username"] if remember else "",))
+            result = bootstrap(conn, business(conn), security.session(conn, cookie, b["settings"]))
+        elif op == "signOut":
+            if s:
+                add_event(conn, s["details"], "Signed out", b["profile"]["name"])
+            conn.execute("DELETE FROM sessions WHERE token_hash=%s", (security.token_hash(token),))
+            result, cookie = bootstrap(conn, b, None), ""
+        elif not s:
+            return {"error": "Your session ended. Sign in again."}, 401, None
+        elif op == "touch":
+            conn.execute(
+                "UPDATE sessions SET active_at=now() WHERE token_hash=%s", (security.token_hash(token),)
+            )
+            result = True
+        elif op in ("verifyPassword", "lockSetup"):
+            result = op == "verifyPassword" and security.matches(args[0], s["password_hash"])
+            conn.execute(
+                "UPDATE sessions SET setup_unlocked=%s WHERE token_hash=%s",
+                (result, security.token_hash(token)),
+            )
+        elif (
+            op
+            in (
+                "restore",
+                "saveProfile",
+                "saveSettings",
+                "saveUser",
+                "snapshot",
+                "audit",
+                "loginHistory",
+                "users",
+                "superAdminStatus",
+            )
+            and b["settings"].get("protectSetup")
+            and not s["setup_unlocked"]
+        ):
+            raise PermissionError("Unlock Setup with your password.")
+        elif op in WRITES:
+            key = UUID(payload["key"])
+            signature = hmac.digest(token.encode(), fingerprint([op, args]).encode(), "sha256").hex()
+            old = conn.execute(
+                "SELECT fingerprint,result FROM saved_request WHERE session_id=%s AND key=%s",
+                (s["public_id"], key),
+            ).fetchone()
+            if old:
+                if old["fingerprint"] != signature:
+                    raise Conflict("This request number was already used.")
+                result = old["result"]
+            else:
+                if payload.get("revision") != b["revision"]:
+                    raise Conflict("The books changed in another window. Refresh this screen and try again.")
+                result = write(conn, b, s, op, args, token)
+                conn.execute(
+                    "INSERT INTO saved_request SELECT public_id,%s,%s,%s FROM sessions WHERE public_id=%s",
+                    (key, signature, js(result), s["public_id"]),
+                )
+                b = conn.execute("UPDATE business SET revision=revision+1 RETURNING *").fetchone()
+        else:
+            result = read(conn, b, s["details"], op, args)
+        return {"value": result, "revision": b["revision"]}, 200, cookie

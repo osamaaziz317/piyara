@@ -39,20 +39,6 @@ function parseEntryDate(value) {
   return parseDateInput(value);
 }
 
-function compareDocumentNumbers(left, right) {
-  const leftSequence = /-(\d+)$/.exec(String(left.number))?.[1];
-  const rightSequence = /-(\d+)$/.exec(String(right.number))?.[1];
-  if (leftSequence && rightSequence) {
-    const leftValue = leftSequence.replace(/^0+(?=\d)/, "");
-    const rightValue = rightSequence.replace(/^0+(?=\d)/, "");
-    if (leftValue.length !== rightValue.length) return leftValue.length - rightValue.length;
-    const sequenceOrder = leftValue.localeCompare(rightValue);
-    if (sequenceOrder) return sequenceOrder;
-  }
-  return String(left.number).localeCompare(String(right.number), undefined, { numeric: true, sensitivity: "base" })
-    || (left.order ?? 0) - (right.order ?? 0);
-}
-
 function entryDateError(value, today) {
   if (!value) return "";
   const parsed = parseEntryDate(value);
@@ -341,11 +327,6 @@ function renderDocument(section, kind, ui) {
   let editor = {};
 
   const initialRows = record => Array.isArray(record.lines) ? record.lines : [];
-  const docList = () => {
-    const records = ui.demo.documents(kind).slice();
-    return records.sort((left, right) => compareDocumentNumbers(right, left));
-  };
-
   function print(record) {
     if (!record || !allowed("print")) return;
     const profile = ui.demo.profile();
@@ -366,8 +347,8 @@ function renderDocument(section, kind, ui) {
     });
     if (!confirmed) return;
     try {
-      ui.demo.cancelDocument(record.id);
-      if (lastSaved?.id === record.id) lastSaved = docList().find(row => row.id === record.id);
+      await ui.demo.cancelDocument(record.id, record.updatedAt ?? null);
+      if (lastSaved?.id === record.id) lastSaved = ui.demo.browse({kind, id:record.id}).rows[0];
       onDone?.();
       ui.toast(`${record.number} cancelled.`);
     } catch (error) {
@@ -414,7 +395,9 @@ function renderDocument(section, kind, ui) {
     const table = listTable(ui, {
       title: "Search saved transactions", searchPlaceholder: "Search by number, date, reference or party",
       columns: ["Number", "Date", "Account", "Amount", "Status", ""],
-      rows: docList, value: record => record.id,
+      loadPage: (search, page, size, root) => ui.demo.browsePage({kind, search, page, size,
+        from: parseDateInput(root.querySelector('[name="date-from"]').value) || '',
+        to: parseDateInput(root.querySelector('[name="date-to"]').value) || ''}), value: record => record.id,
       initialQuery: ui.params?.query || "",
       match: (query, record) => findMatch(query, [record.number, record.date, ui.date(record.date), ...voucherLines(record)
         .flatMap(line => [line.reference, line.party, line.partyUr, line.narration])]),
@@ -915,13 +898,13 @@ function renderDocument(section, kind, ui) {
       });
     }
 
-    function save(withPrint = false) {
+    async function save(withPrint = false) {
       if (submitting) return;
       errors(errorLine, "");
       const dateValue = parseEntryDate(get("date").value);
       normalizeDateInput(get("date"));
       const data = { date: dateValue };
-      if (existing) data.id = existing.id;
+      if (existing) Object.assign(data, {id:existing.id, expectedUpdatedAt:existing.updatedAt ?? null});
       function validLookups(container) {
         const missing = [...container.querySelectorAll("[data-required]")].find(wrapper => !wrapper.querySelector("input").value);
         if (!missing) return true;
@@ -960,7 +943,7 @@ function renderDocument(section, kind, ui) {
       }
       submitting = true;
       try {
-        lastSaved = ui.demo.saveDocument(kind, data);
+        lastSaved = await ui.demo.saveDocument(kind, data);
         ui.toast(`${lastSaved.number} saved.`);
         renderEditor();
         if (withPrint) print(lastSaved);
@@ -1139,7 +1122,7 @@ function renderDocument(section, kind, ui) {
 
   const id = ui.params?.id || ui.params?.documentId;
   if (id || ui.params?.number) {
-    const record = docList().find(row => String(row.id) === String(id) || row.number === ui.params.number);
+    const record = ui.demo.browse(id ? {kind, id} : {kind, number:ui.params.number}).rows[0];
     if (record) requestAnimationFrame(() => { if (page.isConnected) detail(record); });
   } else if (ui.params?.query) {
     requestAnimationFrame(() => { if (page.isConnected) browse(); });

@@ -40,6 +40,7 @@ function formPanel(title, contents, description = '') {
 }
 
 function bindForm(form, ui, save, actions = {}) {
+  const openedAt = ui.demo.revision();
   const error = form.querySelector('.inline-error');
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -53,6 +54,7 @@ function bindForm(form, ui, save, actions = {}) {
     if (closeButton) closeButton.disabled = true;
     dialog?.addEventListener('cancel', stopClose);
     try {
+      if (ui.demo.revision() !== openedAt) throw new Error('The books changed. Refresh this form before saving.');
       await save(new FormData(form));
     } catch (failure) {
       error.textContent = failure.message;
@@ -148,7 +150,7 @@ function renderProfile(ui) {
     const [start, end] = text.financialYear.split(/[-–]/).map(Number);
     if (end !== start + 1) throw new Error('Enter two consecutive years, for example 2026–2027.');
     await logoRead;
-    ui.demo.saveProfile({ ...profile, ...text, financialYear: `${start}–${end}`, logo });
+    await ui.demo.saveProfile({ ...profile, ...text, financialYear: `${start}–${end}`, logo });
     complete(ui, 'Business profile saved.');
   });
   return page;
@@ -182,10 +184,10 @@ function renderSettings(ui) {
   for (const button of page.querySelectorAll('[data-coding]')) {
     button.addEventListener('click', () => ui.go(`coding.${button.dataset.coding}`));
   }
-  bindForm(form, ui, values => {
+  bindForm(form, ui, async values => {
     const numbering = Object.fromEntries(numberingFields.map(([key]) => [key, values.get(`prefix-${key}`).trim().toUpperCase()]));
     const currency = values.get('currency').toUpperCase();
-    ui.demo.saveSettings({ ...ui.demo.settings(), numbering, currency,
+    await ui.demo.saveSettings({ ...ui.demo.settings(), numbering, currency,
       stockValuation: values.get('stockValuation'), breakageTreatment: values.get('breakageTreatment'),
       salePriceDefault: values.get('salePriceDefault'), purchasePriceDefault: values.get('purchasePriceDefault'),
       invoiceFormat: values.get('invoiceFormat'), negativeStock: values.has('negativeStock'),
@@ -276,43 +278,6 @@ function editUser(ui, user) {
   requestAnimationFrame(() => content.elements.name.focus());
 }
 
-function activateOwner(ui, session, username) {
-  const content = document.createElement('form');
-  content.className = 'sp-stack sp-user-form';
-  content.innerHTML = `
-    <dl class="sp-audit-meta"><dt>Owner username</dt><dd><strong class="sp-code">${ui.escape(username)}</strong></dd></dl>
-    <p class="muted">Setting up the owner account deactivates the built-in demo accounts for this business if they still use the password <strong>demo123</strong>.</p>
-    <div class="form-grid sp-form-grid">
-      ${textField(ui, 'currentPassword', 'Current administrator password', '', 'type="password" required autocomplete="current-password" autofocus')}
-      ${textField(ui, 'name', 'Owner full name', session.name, 'required maxlength="160" autocomplete="name"')}
-      ${textField(ui, 'password', 'New password', '', `type="password" required maxlength="${MAX_PASSWORD_LENGTH * 2}" autocomplete="new-password" aria-describedby="owner-password-help"`)}
-      ${textField(ui, 'confirmPassword', 'Confirm new password', '', `type="password" required maxlength="${MAX_PASSWORD_LENGTH * 2}" autocomplete="new-password"`)}
-      <small class="sp-field-wide muted" id="owner-password-help">Choose a password of ${MIN_PASSWORD_LENGTH} to ${MAX_PASSWORD_LENGTH} characters.</small>
-    </div>
-    ${saveBar('Activate Super Admin')}`;
-  const { close } = ui.modal({ title: 'Set up Super Admin', content, wide: true });
-  bindForm(content, ui, async values => {
-    const password = values.get('password');
-    const currentPassword = values.get('currentPassword');
-    try {
-      validateNewPassword(password, currentPassword);
-    } catch (failure) {
-      content.elements.password.select();
-      throw failure;
-    }
-    if (password !== values.get('confirmPassword')) {
-      content.elements.confirmPassword.select();
-      throw new Error('The new passwords must match.');
-    }
-    if (!(await ui.canSwitchSession())) return;
-    await ui.demo.activateSuperAdmin({ name: values.get('name').trim(), currentPassword, password });
-    close();
-    await ui.switchSession('setup.users');
-    ui.toast('Super Admin activated.');
-  }, null);
-  bindDialogSave(content);
-}
-
 function viewOwner(ui, user) {
   const content = document.createElement('div');
   content.className = 'sp-stack';
@@ -327,14 +292,12 @@ function renderUsers(ui) {
     `<button type="button" class="btn btn-primary" data-add-user>${ui.icon('plus')} New user</button>`);
   const users = ui.demo.users();
   const session = ui.demo.session();
-  const owner = ui.demo.superAdminStatus();
   const add = () => editUser(ui);
   const isOwner = user => user?.role === 'Super Admin';
   const openUser = user => isOwner(user) ? viewOwner(ui, user) : editUser(ui, user);
   let selected = users[0];
   let deactivating = false;
   page.insertAdjacentHTML('beforeend', `
-    ${session?.role === 'Administrator' && !owner.configured ? formPanel('Business ownership', `<div class="sp-owner-setup"><p class="muted">Create a password-protected owner account for this business.</p><button class="btn btn-secondary" type="button" data-activate-owner>${ui.icon('shield')} Set up Super Admin</button></div>`) : ''}
     <section class="card sp-panel sp-table-panel">
       <div class="sp-panel-heading sp-responsive-heading"><h2>Users</h2>
         <label class="field sp-inline-field"><span class="sp-sr-only">Find a user</span><input type="search" name="user-search" placeholder="Find a user"></label>
@@ -372,7 +335,6 @@ function renderUsers(ui) {
       deactivating = false;
     }
   };
-  page.querySelector('[data-activate-owner]')?.addEventListener('click', () => activateOwner(ui, session, owner.username));
   page.querySelector('[data-add-user]').addEventListener('click', add);
   search.addEventListener('input', update);
   body.addEventListener('focusin', event => {
@@ -464,13 +426,14 @@ function renderSecurity(ui) {
     const changed = Number(data.get('sessionTimeout')) !== settings.sessionTimeout
       || data.has('hideSetup') !== settings.hideSetup || data.has('protectSetup') !== settings.protectSetup;
     if (changed && !(await ui.confirm('Discard unsaved changes and lock Setup?', { title: 'Lock Setup', confirmLabel: 'Lock Setup' }))) return;
+    await ui.demo.lockSetup();
     setupUnlockedFor = null;
     ui.setDirty?.(false);
     ui.refresh();
   });
-  bindForm(page.querySelector('form'), ui, values => {
+  bindForm(page.querySelector('form'), ui, async values => {
     const protectSetup = values.has('protectSetup');
-    ui.demo.saveSettings({ ...ui.demo.settings(), sessionTimeout: Number(values.get('sessionTimeout')), hideSetup: values.has('hideSetup'), protectSetup });
+    await ui.demo.saveSettings({ ...ui.demo.settings(), sessionTimeout: Number(values.get('sessionTimeout')), hideSetup: values.has('hideSetup'), protectSetup });
     if (protectSetup !== Boolean(settings.protectSetup)) setupUnlockedFor = null;
     complete(ui, 'Security settings saved.');
   }, { search: () => search.focus() });
@@ -478,18 +441,18 @@ function renderSecurity(ui) {
 }
 
 function renderBackups(ui) {
-  const page = secondaryPage(ui, 'Backup and restore', 'Download a copy of this business’s sample workspace or restore a saved copy.');
+  const page = secondaryPage(ui, 'Backup and restore', 'Download a copy of this business’s workspace or restore a saved copy.');
   const settings = ui.demo.settings();
   page.insertAdjacentHTML('beforeend', `
     <div class="sp-backup-layout">
       ${formPanel('Create a backup', `<div class="sp-stack"><p class="muted">The backup includes this client’s saved master data, transactions and settings.</p><div><button class="btn btn-primary" type="button" data-backup-download>${ui.icon('download')} Download backup</button></div></div>`)}
-      ${formPanel('Restore from a file', `<div class="sp-stack"><p class="muted">Restoring replaces this client’s current sample workspace.</p><label class="field"><span>Backup file</span><input type="file" name="backup" accept=".json,application/json"></label><div><button class="btn btn-secondary" type="button" data-backup-restore disabled>Restore backup</button></div><p class="inline-error" data-restore-error role="alert" hidden></p></div>`)}
+      ${formPanel('Restore from a file', `<div class="sp-stack"><p class="muted">Restoring replaces this client’s current workspace.</p><label class="field"><span>Backup file</span><input type="file" name="backup" accept=".json,application/json"></label><div><button class="btn btn-secondary" type="button" data-backup-restore disabled>Restore backup</button></div><p class="inline-error" data-restore-error role="alert" hidden></p></div>`)}
     </div>
     <form class="sp-stack sp-setup-form">
       ${formPanel('Backup schedule', `<div class="form-grid sp-form-grid">
         ${selectField(ui, 'backupSchedule', 'Frequency', [['off', 'Off'], ['daily', 'Daily'], ['weekly', 'Weekly']], settings.backupSchedule ?? 'off')}
         ${textField(ui, 'backupTime', 'Time (Pakistan)', settings.backupTime ?? '18:00', 'type="time" required')}
-      </div>`, 'Save a preference for future scheduled backups after database integration.')}
+      </div>`, 'Save a preference for future scheduled backups.')}
       ${saveBar('Save schedule')}
     </form>`);
   const input = page.querySelector('[name=backup]');
@@ -517,12 +480,12 @@ function renderBackups(ui) {
     error.hidden = true;
     restore.disabled = true;
     try {
-      if (file.size > 10 * 1024 * 1024) throw new Error('Choose a backup under 10 MB.');
+      if (file.size > 120 * 1024 * 1024) throw new Error('Choose a backup under 120 MB.');
       let data;
       try { data = JSON.parse(await file.text()); }
       catch { throw new Error('Choose a valid FM Solutions JSON backup.'); }
       if (!(await ui.confirm('Replace this client’s current workspace with the selected backup?', { title: 'Restore backup', confirmLabel: 'Restore', danger: true }))) return;
-      ui.demo.restore(data);
+      await ui.demo.restore(data);
       complete(ui, 'Workspace restored from backup.');
     } catch (failure) {
       error.textContent = failure.message;
@@ -531,8 +494,8 @@ function renderBackups(ui) {
       restore.disabled = false;
     }
   });
-  bindForm(page.querySelector('form'), ui, values => {
-    ui.demo.saveSettings({ ...ui.demo.settings(), backupSchedule: values.get('backupSchedule'), backupTime: values.get('backupTime') });
+  bindForm(page.querySelector('form'), ui, async values => {
+    await ui.demo.saveSettings({ ...ui.demo.settings(), backupSchedule: values.get('backupSchedule'), backupTime: values.get('backupTime') });
     complete(ui, 'Backup schedule preference saved.');
   });
   return page;
