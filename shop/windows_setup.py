@@ -22,7 +22,8 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from .db import WORKSPACE_ID, check_schema, initialize, migrations, open_database
-from .installer_data import dump, file_digest, restore, validate_seed
+from .installer_data import dump, file_digest, postgres_console, restore, validate_seed
+from .windows_desktop import close_desktop
 
 SERVICE = "FMSolutionsPostgreSQL18"
 DATABASE = "fm_solutions"
@@ -202,11 +203,13 @@ class Installation:
         self.image = subprocess.list2cmdline(
             [str(self.bin / "pg_ctl.exe"), "runservice", "-N", SERVICE, "-D", str(self.data), "-w"]
         )
+        self.service_host = self.bin / "FM Solutions PostgreSQL Service.exe"
+        self.service_host_image = subprocess.list2cmdline([str(self.service_host)])
 
     def save_state(self):
         write_file(self.state_file, json.dumps(self.state))
 
-    def service_exists(self):
+    def registered_service_image(self):
         import winreg
 
         try:
@@ -214,13 +217,14 @@ class Installation:
                 image = winreg.QueryValueEx(key, "ImagePath")[0]
                 account = winreg.QueryValueEx(key, "ObjectName")[0]
         except FileNotFoundError:
-            return False
-        if not self.state or image.casefold() != self.image.casefold() or account.casefold() != "nt authority\\localservice":
+            return None
+        if (not self.state or image.casefold() not in (self.image.casefold(), self.service_host_image.casefold())
+                or account.casefold() != "nt authority\\localservice"):
             raise ValueError("Windows has a conflicting FM Solutions service. Check the existing installation.")
-        return True
+        return image
 
     def stop(self):
-        if self.service_exists():
+        if self.registered_service_image():
             command(self.sc, "stop", SERVICE, allowed=(0, 1062))
             for _ in range(90):
                 if service_status() == 1:
@@ -229,6 +233,7 @@ class Installation:
             raise TimeoutError("The FM Solutions database service did not stop.")
 
     def prepare(self):
+        close_desktop(self.app_path / "app" / "FM Solutions.exe")
         if not self.state:
             return
         self.stop()
@@ -275,10 +280,12 @@ class Installation:
             # database itself uses PostgreSQL's Unicode-aware C.UTF-8 locale.
             env = os.environ.copy()
             env["COMSPEC"] = str(system_exe("cmd.exe"))
+            # initdb re-executes under a restricted token. Give that child a
+            # console too when Setup runs the maintenance tool without one.
             command(self.bin / "initdb.exe", "-D", staging, "--encoding=UTF8", "--locale=C",
                     "--locale-provider=builtin", "--builtin-locale=C.UTF-8", "--auth=scram-sha-256",
                     "-U", ADMIN_ROLE, "--pwfile", password, cwd=self.bin, env=env,
-                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                    **postgres_console())
         finally:
             password.unlink(missing_ok=True)
         command(self.icacls, staging, "/setowner", "*S-1-5-32-544", "/T", "/Q")
@@ -289,9 +296,14 @@ class Installation:
         staging.rename(self.data)
 
     def start(self):
-        if not self.service_exists():
-            command(self.sc, "create", SERVICE, "binPath=", self.image, "start=", "auto",
+        registered = self.registered_service_image()
+        image = self.service_host_image if self.service_host.is_file() else self.image
+        if not registered:
+            command(self.sc, "create", SERVICE, "binPath=", image, "start=", "auto",
                     "obj=", r"NT AUTHORITY\LocalService", "DisplayName=", "FM Solutions PostgreSQL 18")
+        elif image == self.service_host_image and registered.casefold() != image.casefold():
+            self.stop()
+            command(self.sc, "config", SERVICE, "binPath=", image)
         command(self.sc, "sidtype", SERVICE, "unrestricted")
         command(self.icacls, self.data, "/grant:r", f"NT SERVICE\\{SERVICE}:(OI)(CI)M")
         command(self.sc, "start", SERVICE, allowed=(0, 1056))
@@ -312,6 +324,9 @@ class Installation:
                 if settings["identity"] != self.state["id"] or Path(settings["location"]).resolve() != self.data.resolve():
                     raise ValueError("The running PostgreSQL instance does not match this installation.")
             return dsn
+        log = self.data / "fm-service.log"
+        if log.is_file():
+            raise TimeoutError(f"The local PostgreSQL service could not start. See {log}.")
         raise TimeoutError("The local PostgreSQL service is unavailable. Check the Setup log.")
 
     def create_database(self, admin_dsn):
@@ -360,7 +375,7 @@ class Installation:
 
     def provision(self, seed):
         if not self.state:
-            if self.data.exists() or self.service_exists() or (self.root / "connection").exists():
+            if self.data.exists() or self.registered_service_image() or (self.root / "connection").exists():
                 raise ValueError("Existing database files require recovery before initialization.")
             self.state = {"id": str(uuid.uuid4()), "port": free_port(), "password": secrets.token_urlsafe(36),
                           "admin_password": secrets.token_urlsafe(36), "shop_sid": interactive_user_sid(), "ready": False}
@@ -380,10 +395,16 @@ class Installation:
         command(self.icacls, config, "/grant:r", f"*{self.state['shop_sid']}:(OI)(CI)RX")
         write_file(config / "database.dsn", dsn + "\n")
 
+    def uninstall(self):
+        close_desktop(self.app_path / "app" / "FM Solutions.exe")
+        if self.registered_service_image():
+            self.stop()
+            command(self.sc, "delete", SERVICE)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("install", "prepare", "uninstall"))
+    parser.add_argument("action", choices=("install", "prepare", "close-desktop", "uninstall"))
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--seed", type=Path)
     args = parser.parse_args()
@@ -395,14 +416,16 @@ def main():
         if name.upper().startswith("PG"):
             os.environ.pop(name)
     try:
+        if args.action == "close-desktop":
+            close_desktop(args.app.resolve() / "app" / "FM Solutions.exe")
+            return 0
         installation = Installation(args.app.resolve())
         if args.action == "install":
             installation.provision(args.seed)
         elif args.action == "prepare":
             installation.prepare()
-        elif installation.service_exists():
-            installation.stop()
-            command(installation.sc, "delete", SERVICE)
+        else:
+            installation.uninstall()
     except (OSError, ValueError, RuntimeError, psycopg.Error, subprocess.SubprocessError) as error:
         print(f"FM Solutions setup: {error}", file=sys.stderr)
         return 1

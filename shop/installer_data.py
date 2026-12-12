@@ -15,14 +15,26 @@ def file_digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def postgres_console():
+    if os.name != "nt":
+        return {}
+    startup = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW,
+                                     wShowWindow=subprocess.SW_HIDE)
+    return {"startupinfo": startup, "creationflags": subprocess.CREATE_NEW_CONSOLE,
+            "stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+
+
 def archive_command(program, dsn, *args):
     params = conninfo_to_dict(dsn)
     env = os.environ.copy()
     password = params.pop("password", None)
     if password is not None:
         env["PGPASSWORD"] = password
-    subprocess.run([str(program), "--no-password", "--dbname", make_conninfo(**params), *map(str, args)],
-                   env=env, check=True, timeout=300)
+    result = subprocess.run([str(program), "--no-password", "--dbname", make_conninfo(**params), *map(str, args)],
+                            env=env, timeout=300, **postgres_console())
+    if result.stdout:
+        print(result.stdout.decode(errors="replace"), end="", flush=True)
+    result.check_returncode()
 
 
 def dump(bin_dir, dsn, path):

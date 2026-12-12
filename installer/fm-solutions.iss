@@ -27,7 +27,6 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
-AppMutex=Global\FM Solutions Desktop
 SetupMutex=Global\FM Solutions Installation
 OutputDir=..\dist\windows
 Compression=lzma2/fast
@@ -36,8 +35,9 @@ SetupLogging=yes
 WizardStyle=modern
 
 [Files]
+Source: "{#Payload}\maintenance\*"; DestDir: "{tmp}\fm-maintenance"; Flags: dontcopy recursesubdirs createallsubdirs
 #ifdef DatabaseRepair
-Source: "{#Payload}\maintenance\*"; DestDir: "{tmp}\fm-maintenance"; Flags: deleteafterinstall recursesubdirs createallsubdirs
+Source: "{#Payload}\postgres\bin\FM Solutions PostgreSQL Service.exe"; DestDir: "{code:AppDirectory}\postgres\bin"; Flags: ignoreversion
 #else
 Source: "{#Payload}\app\*"; DestDir: "{app}\app"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Payload}\maintenance\*"; DestDir: "{app}\maintenance"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -61,6 +61,27 @@ Filename: "{code:AppDirectory}\app\FM Solutions.exe"; Description: "Open FM Solu
 var
   DatabaseReady: Boolean;
   DatabaseError: String;
+  MaintenanceLock: THandle;
+
+function CreateMaintenanceMutex(Attributes: Integer; InitialOwner: Boolean; Name: String): THandle;
+  external 'CreateMutexW@kernel32.dll stdcall';
+function CloseMaintenanceHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function BeginMaintenance(): Boolean;
+begin
+  if MaintenanceLock = 0 then
+    MaintenanceLock := CreateMaintenanceMutex(0, False, 'Global\FM Solutions Desktop Maintenance');
+  Result := MaintenanceLock <> 0;
+end;
+
+procedure EndMaintenance();
+begin
+  if MaintenanceLock <> 0 then begin
+    CloseMaintenanceHandle(MaintenanceLock);
+    MaintenanceLock := 0;
+  end;
+end;
 
 function AppDirectory(Param: String): String;
 begin
@@ -95,7 +116,10 @@ begin
 #ifdef DatabaseRepair
   ProgramPath := ExpandConstant('{tmp}\fm-maintenance\FM Solutions Maintenance.exe');
 #else
-  ProgramPath := AppDirectory('') + '\maintenance\FM Solutions Maintenance.exe';
+  if Action = 'prepare' then
+    ProgramPath := ExpandConstant('{tmp}\fm-maintenance\FM Solutions Maintenance.exe')
+  else
+    ProgramPath := AppDirectory('') + '\maintenance\FM Solutions Maintenance.exe';
 #endif
   Result := ExecAndLogOutput(ProgramPath,
     Params, '', SW_SHOWNORMAL, ewWaitUntilTerminated, ExitCode, @LogMaintenance) and (ExitCode = 0);
@@ -108,13 +132,20 @@ begin
   Result := '';
 #ifdef DatabaseRepair
   if not FileExists(AppDirectory('') + '\postgres\bin\postgres.exe') or
-      not FileExists(AppDirectory('') + '\app\FM Solutions.exe') then
+      not FileExists(AppDirectory('') + '\app\FM Solutions.exe') then begin
     Result := 'Install FM Solutions before running Database Repair.';
-#else
-  if FileExists(ExpandConstant('{app}\maintenance\FM Solutions Maintenance.exe')) and
-      not Maintenance('prepare') then
-    Result := 'The database could not be prepared for this update.' + #13#10 + DatabaseError;
+    exit;
+  end;
 #endif
+  ExtractTemporaryFiles('{tmp}\fm-maintenance\*');
+  if not BeginMaintenance() then begin
+    Result := 'Setup could not reserve the FM Solutions maintenance window.';
+    exit;
+  end;
+  if not Maintenance('prepare') then begin
+    EndMaintenance();
+    Result := 'The database could not be prepared for this update.' + #13#10 + DatabaseError;
+  end;
 end;
 
 function PostgresToolsAvailable(): Boolean;
@@ -143,6 +174,7 @@ begin
       DatabaseReady := Maintenance('install')
     else
       DatabaseError := 'PostgreSQL could not start after checking its Windows runtime. See the Setup log.';
+    EndMaintenance();
     if not DatabaseReady then
       SuppressibleMsgBox('FM Solutions could not finish setting up its database.' + #13#10 +
         DatabaseError, mbError, MB_OK, IDOK);
@@ -164,6 +196,28 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if (CurUninstallStep = usUninstall) and not Maintenance('uninstall') then
-    RaiseException('The FM Solutions service could not be stopped. See the uninstall log.');
+  if CurUninstallStep = usAppMutexCheck then begin
+    { Upgraded installations can still have the old AppMutex in the uninstall log. }
+    if not BeginMaintenance() then
+      RaiseException('Uninstall could not reserve the FM Solutions maintenance window.');
+    if not Maintenance('close-desktop') then begin
+      EndMaintenance();
+      RaiseException(DatabaseError);
+    end;
+  end else if CurUninstallStep = usUninstall then begin
+    if not Maintenance('uninstall') then begin
+      EndMaintenance();
+      RaiseException(DatabaseError);
+    end;
+  end;
+end;
+
+procedure DeinitializeSetup();
+begin
+  EndMaintenance();
+end;
+
+procedure DeinitializeUninstall();
+begin
+  EndMaintenance();
 end;

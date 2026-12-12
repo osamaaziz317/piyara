@@ -6,6 +6,8 @@ import os
 import sys
 from ctypes import wintypes
 
+from shop.windows_desktop import DESKTOP_MUTEX, MAINTENANCE_MUTEX
+
 
 class DesktopParser(argparse.ArgumentParser):
     def exit(self, status=0, message=None):
@@ -17,14 +19,26 @@ class DesktopParser(argparse.ArgumentParser):
 def run():
     import app
 
-    kernel = ctypes.windll.kernel32
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     message_box = ctypes.windll.user32.MessageBoxW
+    kernel.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
     kernel.CreateMutexW.restype = wintypes.HANDLE
-    lock = kernel.CreateMutexW(None, False, r"Global\FM Solutions Desktop")
-    if not lock or kernel.GetLastError() == 183:
+    kernel.OpenMutexW.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel.OpenMutexW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    lock = kernel.CreateMutexW(None, False, DESKTOP_MUTEX)
+    if not lock or ctypes.get_last_error() == 183:
+        if lock:
+            kernel.CloseHandle(lock)
         message_box(None, "FM Solutions is already open. Check the taskbar.", "FM Solutions", 0x40)
         return
     try:
+        maintenance = kernel.OpenMutexW(0x100000, False, MAINTENANCE_MUTEX)
+        if maintenance or ctypes.get_last_error() != 2:  # ERROR_FILE_NOT_FOUND
+            if maintenance:
+                kernel.CloseHandle(maintenance)
+            message_box(None, "FM Solutions is being updated or removed. Open it after Setup finishes.", "FM Solutions", 0x40)
+            return
         with open(os.devnull, "w", encoding="utf-8") as null:
             sys.stdout = sys.stdout or null
             sys.stderr = sys.stderr or null
@@ -36,7 +50,7 @@ def run():
                     if message_box(None, str(error), "FM Solutions", 0x15) != 4:
                         return
     finally:
-        kernel.CloseHandle(wintypes.HANDLE(lock))
+        kernel.CloseHandle(lock)
 
 
 if __name__ == "__main__":

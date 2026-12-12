@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from decimal import Decimal
 from http import HTTPStatus
 from http.cookies import SimpleCookie
@@ -87,26 +88,19 @@ def disable_print_headers(profile):
 def control_windows_browser(process_id, action, size=None):
     from ctypes import (
         POINTER,
-        WINFUNCTYPE,
         Structure,
         byref,
-        create_unicode_buffer,
         sizeof,
         windll,
         wintypes,
     )
+    from shop.windows_desktop import browser_windows, request_window_close
 
     user32 = windll.user32
-    windows = []
-    enum_callback = WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, wintypes.LPDWORD]
-    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    windows = browser_windows(process_id)
     user32.IsZoomed.argtypes = [wintypes.HWND]
     user32.IsIconic.argtypes = [wintypes.HWND]
-    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, wintypes.INT]
     user32.ShowWindow.argtypes = [wintypes.HWND, wintypes.INT]
-    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-    user32.EnumWindows.argtypes = [enum_callback, wintypes.LPARAM]
     user32.GetWindowRect.argtypes = [wintypes.HWND, POINTER(wintypes.RECT)]
     user32.GetClientRect.argtypes = [wintypes.HWND, POINTER(wintypes.RECT)]
     user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
@@ -126,22 +120,10 @@ def control_windows_browser(process_id, action, size=None):
         wintypes.INT, wintypes.INT, wintypes.UINT,
     ]
 
-    @enum_callback
-    def collect(window, _):
-        owner = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(window, byref(owner))
-        if owner.value == process_id and user32.IsWindowVisible(window):
-            title_class = create_unicode_buffer(80)
-            user32.GetClassNameW(window, title_class, len(title_class))
-            if title_class.value == "Chrome_WidgetWin_1":
-                windows.append(window)
-        return True
-
-    user32.EnumWindows(collect, 0)
     if not windows:
         return False
     if action == "close-window":
-        return bool(user32.PostMessageW(windows[0], 0x0010, 0, 0))
+        return request_window_close(windows[0])
     if action in {"resize-login", "default-size"}:
         window = windows[0]
         scale_x = scale_y = 1
@@ -189,13 +171,14 @@ def control_windows_browser(process_id, action, size=None):
 
 class PrototypeServer(ThreadingHTTPServer):
     daemon_threads = True
-    browser = None
+    browser_pid = None
 
     def __init__(self, port, desktop_window):
         super().__init__((ADDRESS, port), PrototypeHandler)
         self.host_header = f"{ADDRESS}:{self.server_port}"
         self.origin = f"http://{self.host_header}"
         self.window_token = secrets.token_urlsafe(24) if desktop_window and sys.platform == "win32" else ""
+        self.desktop_loaded = threading.Event()
 
 
 class PrototypeHandler(BaseHTTPRequestHandler):
@@ -219,6 +202,8 @@ class PrototypeHandler(BaseHTTPRequestHandler):
         if path == "/desktop.js":
             config = json.dumps({"ip": ADDRESS, "windowToken": self.server.window_token})
             self.respond(f"window.fmDesktop = {config};\n".encode(), "text/javascript", head_only)
+            if not head_only:
+                self.server.desktop_loaded.set()
             return
 
         try:
@@ -317,15 +302,14 @@ class PrototypeHandler(BaseHTTPRequestHandler):
             self.serve_api()
             return
         server = self.server
-        browser = server.browser
+        browser_pid = server.browser_pid
         if (
             self.path != "/window"
             or self.headers.get("Host") != server.host_header
             or self.headers.get("Origin") != server.origin
             or not server.window_token
             or not hmac.compare_digest(self.headers.get("X-FM-Desktop", ""), server.window_token)
-            or not browser
-            or browser.poll() is not None
+            or not browser_pid
         ):
             self.send_error(HTTPStatus.FORBIDDEN)
             return
@@ -357,11 +341,38 @@ class PrototypeHandler(BaseHTTPRequestHandler):
                 return
             size = dimensions
 
-        if not control_windows_browser(browser.pid, action, size):
+        if not control_windows_browser(browser_pid, action, size):
             self.send_error(HTTPStatus.CONFLICT, "Desktop window not available")
             return
         self.send_response(HTTPStatus.NO_CONTENT)
         self.end_headers()
+
+
+def wait_for_windows_browser(server, launcher, profile):
+    from shop.windows_desktop import browser_windows, desktop_close_event, profile_browser_pid, request_window_close
+
+    startup_deadline = time.monotonic() + 30
+    last_visible = None
+    closing = False
+    with desktop_close_event() as close_requested:
+        while True:
+            owner = profile_browser_pid(profile)
+            if owner is None and launcher.poll() is None:
+                owner = launcher.pid
+            windows = browser_windows(owner) if owner else []
+            server.browser_pid = owner
+            now = time.monotonic()
+            if windows and (server.desktop_loaded.is_set() or closing):
+                last_visible = now
+            if last_visible is None and now >= startup_deadline:
+                raise RuntimeError("The browser window did not load FM Solutions. Close that window and retry.")
+            if last_visible is not None and not windows and now - last_visible >= 1.5:
+                return
+            if closing and windows:
+                for window in windows:
+                    request_window_close(window)
+                closing = False
+            closing = close_requested(200) or closing
 
 
 def main(parser_class=argparse.ArgumentParser):
@@ -434,7 +445,7 @@ def main(parser_class=argparse.ArgumentParser):
                 pass
             return
 
-        profile = args.profile or desktop_profile()
+        profile = (args.profile or desktop_profile()).resolve()
         try:
             profile.mkdir(parents=True, exist_ok=True)
             disable_print_headers(profile)
@@ -442,26 +453,33 @@ def main(parser_class=argparse.ArgumentParser):
                 import ctypes
 
                 ctypes.windll.kernel32.SetDllDirectoryW(None)
-            server.browser = subprocess.Popen(
+        except OSError as error:
+            parser.exit(1, f"Could not prepare the FM Solutions browser profile. {error}\n")
+
+        service = threading.Thread(target=server.serve_forever, daemon=True)
+        service.start()
+        launcher = None
+        try:
+            launcher = subprocess.Popen(
                 [
                     browser,
                     "--app=" + url + ("#owner-setup=" + server.owner_setup if server.owner_setup else ""),
-                    f"--user-data-dir={profile.resolve()}",
+                    f"--user-data-dir={profile}",
                     "--no-first-run",
                     "--no-default-browser-check",
                     "--disable-background-mode",
                     f"--window-size={INITIAL_LOGIN_WINDOW_SIZE[0]},{INITIAL_LOGIN_WINDOW_SIZE[1]}",
                 ]
             )
-        except OSError as error:
+            if sys.platform == "win32":
+                wait_for_windows_browser(server, launcher, profile)
+            else:
+                launcher.wait()
+        except (OSError, RuntimeError) as error:
             parser.exit(1, f"Could not open the FM Solutions desktop window. {error}\n")
-
-        service = threading.Thread(target=server.serve_forever, daemon=True)
-        service.start()
-        try:
-            server.browser.wait()
         except KeyboardInterrupt:
-            server.browser.terminate()
+            if launcher and launcher.poll() is None:
+                launcher.terminate()
         finally:
             server.shutdown()
             service.join()

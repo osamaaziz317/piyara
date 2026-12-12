@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import struct
@@ -67,6 +68,12 @@ def main():
         shutil.copytree(args.postgres / directory, postgres / directory)
     for license_file in args.postgres.glob("*license*.txt"):
         shutil.copy2(license_file, postgres)
+    compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    service_host = postgres / "bin" / "FM Solutions PostgreSQL Service.exe"
+    subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64",
+                    "/reference:System.ServiceProcess.dll", f"/out:{service_host}",
+                    str(ROOT / "installer/PostgreSqlService.cs")], check=True)
+    require_win64(service_host)
     shutil.copytree(args.chromium, payload / "browser",
                     ignore=shutil.ignore_patterns("interactive_ui_tests.exe", "setup.exe"))
     (payload / "seed").mkdir()
