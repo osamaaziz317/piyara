@@ -93,6 +93,7 @@ export const demo = {
   async signOut() { pending.clear(); install((await send({op:'signOut'})).value); },
   async lockSetup() { await send({op:'lockSetup'}); cache.clear(); },
   async verifyPassword(password) { return (await send({op:'verifyPassword',args:[password]})).value; },
+  async previewOpening(draft) { return (await send({op:'previewOpening',args:[draft]})).value; },
   async touch() {
     if (Date.now()-lastTouch < 5000) return;
     lastTouch = Date.now();

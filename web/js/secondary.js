@@ -5,6 +5,7 @@ import { renderReports } from './reports.js';
 import { renderPartyLedger } from './party-ledger.js';
 import { creditMoney } from './ui.js';
 import { combinedTradeGroup, isCombinedTradeGroupMember } from './account-groups.js';
+import { paginateView } from './pagination.js';
 
 const paymentStatuses = {
   overdue: 'Overdue',
@@ -20,7 +21,7 @@ function paymentChip(status) {
 
 function printButton(ui) {
   return ui.demo.can('accounting', 'print')
-    ? `<button class="btn btn-secondary" type="button" data-sp-print>${ui.icon('printer')} Print</button>`
+    ? `<button class="btn btn-print" type="button" data-sp-print>${ui.icon('printer')} Print</button>`
     : '';
 }
 
@@ -36,7 +37,7 @@ function trialFooter(ui, columns, debit, credit) {
 }
 
 function trialRows(ui, rows, grouped) {
-  return rows.map(row => `<tr>
+  return rows.map(row => `<tr data-record-row>
     <td><span class="sp-code">${ui.escape(row.code)}</span></td>
     <td><strong>${ui.escape(row.name)}</strong>${urdu(ui, row.urdu)}</td>
     <td>${ui.escape(row.group || '—')}</td>
@@ -57,9 +58,9 @@ function renderTrial(ui, grouped = false) {
   const controls = grouped ? `
     <div class="card sp-panel sp-table-panel">
       <div class="sp-panel-heading"><h2>Group totals</h2></div>
-      <div class="table-wrap"><table class="data-table">
+      <div class="table-wrap" data-trial-groups><table class="data-table">
         <thead><tr><th scope="col">Account group</th><th scope="col" class="sp-number">Debit</th><th scope="col" class="sp-number">Credit</th></tr></thead>
-        <tbody>${groups.map(group => `<tr><td><strong>${ui.escape(group.name)}</strong></td><td class="sp-number">${ui.money(group.debit)}</td><td class="sp-number">${creditMoney(ui, group.credit)}</td></tr>`).join('') || emptyRow(3, 'No account groups.')}</tbody>
+        <tbody>${groups.map(group => `<tr data-record-row><td><strong>${ui.escape(group.name)}</strong></td><td class="sp-number">${ui.money(group.debit)}</td><td class="sp-number">${creditMoney(ui, group.credit)}</td></tr>`).join('') || emptyRow(3, 'No account groups.')}</tbody>
         ${trialFooter(ui, 3, debit, credit)}
       </table></div>
     </div>` : '';
@@ -78,22 +79,29 @@ function renderTrial(ui, grouped = false) {
           <label class="field sp-inline-field"><span class="sp-sr-only">Account category</span><select name="category">${options(ui, [['', 'All account categories'], ...accountTypes.map(type => [type, type])], '')}</select></label>
         </div>` : ''}
       </div>
-      <div class="table-wrap"><table class="data-table">
+      <div class="table-wrap" data-trial-accounts><table class="data-table">
         <thead><tr><th scope="col">Code</th><th scope="col">Account name</th><th scope="col">Account group</th>${grouped ? '<th scope="col">Category</th>' : ''}<th scope="col" class="sp-number">Debit balance</th><th scope="col" class="sp-number">Credit balance</th></tr></thead>
         <tbody>${trialRows(ui, rows, grouped)}</tbody>
         ${trialFooter(ui, columns, debit, credit)}
       </table></div>
     </section>`);
+  const accountTable = page.querySelector('[data-trial-accounts] table');
+  const refreshAccounts = paginateView(accountTable.parentElement, {
+    label: 'Account balances', selector: '[data-record-row]',
+  });
+  if (grouped) paginateView(page.querySelector('[data-trial-groups]'), {
+    label: 'Group totals', selector: '[data-record-row]',
+  });
   const group = page.querySelector('[name=group]');
   const category = page.querySelector('[name=category]');
   const filter = () => {
-    const table = page.querySelector('.sp-table-panel:last-child table');
     const visibleRows = rows.filter(row =>
       (!group.value || (group.value === combinedTradeGroup.id ? isCombinedTradeGroupMember(row.group) : row.group === group.value)) &&
       (!category.value || row.accountType === category.value));
     const sum = name => visibleRows.reduce((total, row) => total + row[name], 0);
-    table.tBodies[0].innerHTML = trialRows(ui, visibleRows, grouped);
-    table.tFoot.outerHTML = trialFooter(ui, columns, sum('debit'), sum('credit'));
+    accountTable.tBodies[0].innerHTML = trialRows(ui, visibleRows, grouped);
+    accountTable.tFoot.outerHTML = trialFooter(ui, columns, sum('debit'), sum('credit'));
+    refreshAccounts(true);
   };
   group?.addEventListener('change', filter);
   category?.addEventListener('change', filter);
@@ -178,19 +186,25 @@ function renderLpd(ui) {
     </section>
     <section class="card sp-panel sp-table-panel">
       <div class="sp-panel-heading"><div><h2>Overdue by customer</h2><p>Customer totals across all overdue invoices</p></div></div>
-      <div class="table-wrap"><table class="data-table">
+      <div class="table-wrap" data-overdue-parties><table class="data-table">
         <thead><tr><th scope="col">Customer</th><th scope="col" class="sp-number">Overdue invoices</th><th scope="col" class="sp-number">Oldest overdue</th><th scope="col" class="sp-number">Overdue balance</th></tr></thead>
-        <tbody>${ranked.map(row => `<tr><td>${partyButton(row)}</td><td class="sp-number">${row.count}</td><td class="sp-number">${row.age} days</td><td class="sp-number"><strong>${ui.money(row.amount)}</strong></td></tr>`).join('') || emptyRow(4, 'No overdue balances.')}</tbody>
+        <tbody>${ranked.map(row => `<tr data-record-row><td>${partyButton(row)}</td><td class="sp-number">${row.count}</td><td class="sp-number">${row.age} days</td><td class="sp-number"><strong>${ui.money(row.amount)}</strong></td></tr>`).join('') || emptyRow(4, 'No overdue balances.')}</tbody>
       </table></div>
     </section>`);
   const body = page.querySelector('[data-open-invoices]');
+  const refreshInvoices = paginateView(body.closest('.table-wrap'), {
+    label: 'Open invoices', selector: '[data-record-row]',
+  });
+  paginateView(page.querySelector('[data-overdue-parties]'), {
+    label: 'Overdue by customer', selector: '[data-record-row]',
+  });
   const search = page.querySelector('[name=search]');
   const status = page.querySelector('[name=status]');
   const update = () => {
     const query = search.value.trim().toLowerCase();
     const visible = open.filter(row => (!status.value || row.status === status.value)
       && `${row.number} ${row.party} ${row.partyUr}`.toLowerCase().includes(query));
-    body.innerHTML = visible.map(row => `<tr>
+    body.innerHTML = visible.map(row => `<tr data-record-row>
       <td><span class="sp-code">${ui.escape(row.number)}</span><small class="sp-cell-caption">${ui.date(row.date)}</small></td>
       <td>${partyButton(row)}</td>
       <td class="sp-nowrap">${ui.date(row.dueDate)}<small class="sp-cell-caption">${row.terms == null ? 'No payment terms' : `${ui.escape(row.terms)} days`}</small></td>
@@ -198,6 +212,7 @@ function renderLpd(ui) {
       <td class="sp-number"><strong>${ui.money(row.outstanding)}</strong></td>
       <td>${paymentChip(row.status)}${row.daysOverdue ? `<small class="sp-cell-caption">${ui.escape(row.daysOverdue)} days overdue</small>` : ''}</td>
     </tr>`).join('') || emptyRow(6, 'No open invoices match.');
+    refreshInvoices(true);
   };
   search.addEventListener('input', update);
   status.addEventListener('change', update);

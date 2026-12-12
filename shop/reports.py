@@ -157,18 +157,22 @@ def report(conn, b, kind, f):
         }
     item_map = {r["id"]: r for r in options(m["items"])}
     locations = {r["id"]: r for r in options(m["warehouses"])}
+    if wh not in locations:
+        wh = ""
     if kind in ("stock-summary", "stock-value", "item-ledger"):
         bucket = stocks(conn, wh)
-        units = {r["code"]: r for r in options(m["units"])}
+        unit_options = options(m["units"])
+        units = {r["code"]: r for r in unit_options} | {r["id"]: r for r in unit_options}
         items = []
         for item in m["items"]:
             good = bucket.get((item["id"], False), {})
             bad = bucket.get((item["id"], True), {})
             row = {k: item.get(k) for k in ("id", "name", "urdu", "code", "unit")}
+            unit = row["unit"]
             row.update(
                 quantity=good.get("quantity", 0),
                 damaged=bad.get("quantity", 0),
-                unitLabel=units.get(row["unit"]) or {"name": row["unit"]},
+                unitLabel=(units.get(unit) or {"name": unit}) if unit else None,
             )
             if kind != "stock-summary":
                 row.update(value=good.get("value", 0), damagedValue=bad.get("value", 0))
@@ -257,7 +261,11 @@ def report(conn, b, kind, f):
                     }
                 )
         return {"rows": result, "options": {"voucher": choices}, "selected": {"voucher": selected}}
+    account_type = "Supplier" if kind == "purchase-details" else "Customer"
+    parties = options(r for r in m["parties"] if r["accountType"] == account_type)
     party = f.get("party", "")
+    if not any(r["id"] == party for r in parties):
+        party = ""
     result = []
     for d in rows:
         if (wh and d.get("warehouseId") != wh) or (party and d.get("partyId") != party):
@@ -280,13 +288,6 @@ def report(conn, b, kind, f):
                 "party": {"name": d["party"], "urdu": d.get("partyUr")},
             }
         )
-    parties = options(
-        [
-            r
-            for r in m["parties"]
-            if r["accountType"] == ("Supplier" if kind == "purchase-details" else "Customer")
-        ]
-    )
     return {
         "rows": result,
         "options": {"party": parties, "warehouse": list(locations.values())},

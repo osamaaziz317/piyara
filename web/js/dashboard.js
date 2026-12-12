@@ -211,7 +211,7 @@ export function renderDashboard(ui) {
 
   const node = element('section', 'page dashboard', `
     <div class="dashboard-title page-header">
-      <div><h1>Dashboard</h1><p>Sales, stock and payment activity at ${safe(profile.name || profile.businessName)}</p></div>
+      <div><h1>${ui.sectionHeadingIcon}Dashboard</h1><p>Sales, stock and payment activity at ${safe(profile.name || profile.businessName)}</p></div>
       <span class="date-tag">${icon('calendar', 16)} ${safe(date(new Date(), {weekday: 'short'}))}</span>
     </div>
     <section class="dashboard-banner" aria-label="FM Solutions">

@@ -2,6 +2,7 @@ import { printRecord } from './entry-ui.js';
 import { reportGroups } from './guides.js';
 import { kindLabels, label, reportTables } from './report-tables.js';
 import { renderCashStatement } from './cash-statement.js';
+import { paginateView } from './pagination.js';
 import { formatDateInput, parseDateInput } from './ui.js';
 
 const filtersByReport = {
@@ -41,6 +42,10 @@ const wideReports = new Set(['voucher-printing', 'cash-recovery', 'item-ledger',
 const periodFilters = ['from', 'to', 'asOf'];
 const reportDate = ['Report date', 'رپورٹ کی تاریخ'];
 const stockChoices = [{ id: 'good', name: 'Usable stock', urdu: 'قابل استعمال اسٹاک' }, { id: 'damaged', name: 'Damaged stock', urdu: 'خراب اسٹاک' }];
+const reportPaginationLabels = {
+  'cash-recovery': ['Receipt totals by account', 'Receipt details'],
+  'sub-trial-balance': ['Group totals', 'Account balances'],
+};
 
 function years(ui) {
   const profile = Number.parseInt(ui.demo.profile().financialYear, 10);
@@ -95,7 +100,7 @@ function workspace(ui, host, entry, state) {
   const printPermission = ui.demo.can('reports', 'print');
   host.innerHTML = `<div class="card report-toolbar">
     <div class="report-filters">${keys.map(key => field(ui, key)).join('')}</div>
-    ${printPermission ? `<button type="button" class="btn btn-primary report-print" data-print-report>${ui.icon('printer', 16)}<span>${label(ui, ['Print / PDF', 'پرنٹ / پی ڈی ایف'])}</span><kbd>F7</kbd></button>` : ''}
+    ${printPermission ? `<button type="button" class="btn btn-print report-print" data-print-report>${ui.icon('printer', 16)}<span>${label(ui, ['Print / PDF', 'پرنٹ / پی ڈی ایف'])}</span><kbd>F7</kbd></button>` : ''}
   </div>
   <p class="inline-error report-error" role="alert" hidden></p>
   <div class="card report-preview" data-report-preview></div>`;
@@ -103,6 +108,8 @@ function workspace(ui, host, entry, state) {
   const preview = host.querySelector('[data-report-preview]');
   const alert = host.querySelector('.report-error');
   const print = host.querySelector('[data-print-report]');
+  let renderedRevision;
+  let renderedDate;
   const staticChoices = {};
   if (controls.kind) staticChoices.kind = kindsByReport[id].map(value => ({ id: value, name: kindLabels[value][0], urdu: kindLabels[value][1] }));
   if (controls.year) staticChoices.year = years(ui);
@@ -161,6 +168,16 @@ function workspace(ui, host, entry, state) {
       });
       if (controls.from && !current.from && !current.to) values.unshift([['Period', 'مدت'], ['All dates', 'تمام تاریخیں']]);
       preview.innerHTML = reportHeader(ui, title, values, wideReports.has(id)) + reportTables[id](ui, data) + '</article>';
+      if (id !== 'profit-loss') {
+        Array.from(preview.querySelectorAll('.report-table-wrap')).forEach((container, index) => {
+          paginateView(container, {
+            label: reportPaginationLabels[id]?.[index] ?? title[0],
+            selector: 'tbody > tr:not(:has(.report-empty))',
+          });
+        });
+      }
+      renderedRevision = ui.demo.revision();
+      renderedDate = ui.today();
       preview.hidden = false;
       if (print) print.disabled = false;
     } catch (error) {
@@ -211,7 +228,11 @@ function workspace(ui, host, entry, state) {
   print?.addEventListener('click', printSheet);
   ui.setActions({ refresh: () => update(), search: () => Object.values(controls)[0]?.focus(), ...(print ? { print: printSheet } : {}) });
   update();
-  return { refresh: () => update() };
+  return {
+    refresh: () => {
+      if (renderedRevision !== ui.demo.revision() || renderedDate !== ui.today()) update();
+    },
+  };
 }
 
 export function renderReports(route, ui) {
@@ -222,7 +243,7 @@ export function renderReports(route, ui) {
   const page = document.createElement('section');
   page.className = 'page secondary-page report-workspace';
   page.innerHTML = `
-    <header class="page-header report-page-header"><h1>${label(ui, ['Reports', 'رپورٹس'])}</h1></header>
+    <header class="page-header report-page-header"><h1>${ui.sectionHeadingIcon}${label(ui, ['Reports', 'رپورٹس'])}</h1></header>
     <div class="card report-navigation no-print">
       <div class="sp-report-tabs" aria-label="Report categories">${Object.entries(reportGroups).map(([key, item]) => `
         <button type="button" class="btn btn-${category === key ? 'primary' : 'secondary'}" data-report-group="${key}" ${category === key ? 'aria-current="page"' : ''}>${label(ui, [item.label, item.urdu])}</button>`).join('')}</div>

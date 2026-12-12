@@ -49,6 +49,10 @@ def installed_browser():
                     candidate = Path(os.environ[location]) / relative
                     if candidate.is_file():
                         return str(candidate)
+        if getattr(sys, "frozen", False):
+            bundled = Path(sys.executable).resolve().parents[1] / "browser" / "chrome.exe"
+            if bundled.is_file():
+                return str(bundled)
     return None
 
 
@@ -360,8 +364,8 @@ class PrototypeHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Open FM Solutions and its PostgreSQL books.")
+def main(parser_class=argparse.ArgumentParser):
+    parser = parser_class(description="Open FM Solutions and its PostgreSQL books.")
     parser.add_argument(
         "--no-launch", action="store_true", help="Serve a browser preview without opening a window."
     )
@@ -434,6 +438,10 @@ def main():
         try:
             profile.mkdir(parents=True, exist_ok=True)
             disable_print_headers(profile)
+            if sys.platform == "win32" and getattr(sys, "frozen", False):
+                import ctypes
+
+                ctypes.windll.kernel32.SetDllDirectoryW(None)
             server.browser = subprocess.Popen(
                 [
                     browser,

@@ -3,7 +3,7 @@ export function secondaryPage(ui, title, description, actions = '') {
   page.className = 'page secondary-page';
   page.innerHTML = `
     <header class="page-header">
-      <div><h1>${ui.escape(title)}</h1><p>${ui.escape(description)}</p></div>
+      <div><h1>${ui.sectionHeadingIcon}${ui.escape(title)}</h1><p>${ui.escape(description)}</p></div>
       ${actions ? `<div class="sp-page-actions">${actions}</div>` : ''}
     </header>`;
   return page;

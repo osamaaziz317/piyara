@@ -4,7 +4,11 @@ import re
 from datetime import UTC, datetime
 
 from .books import (
+    RETURN_INVOICE_KINDS,
+    WALK_IN_ACCOUNT,
+    WALK_IN_KINDS,
     allocation_parties,
+    invoice_party,
     number,
     rebuild,
     valid_date,
@@ -39,6 +43,15 @@ EXTRAS = {
     "salesmen": "phone remarks",
     "cash": "openingBalance openingType remarks",
     "banks": "openingBalance openingType bankName accountNumber remarks",
+}
+MASTER_REFERENCES = {
+    "parties": (("groupId", "groups", "account group"), ("cityCode", "cities", "city")),
+    "items": (
+        ("category", "categories", "item category"),
+        ("unit", "units", "unit of measurement"),
+        ("openingWarehouseId", "warehouses", "warehouse"),
+    ),
+    "warehouses": (("cityCode", "cities", "city"),),
 }
 LINE = [
     "partyId",
@@ -108,15 +121,10 @@ def used(conn, kind, row):
     rid = row["id"]
     if row.get("openingBalance") or row.get("openingStock"):
         return True
-    for collection, key in {
-        "groups": [("parties", "groupId")],
-        "categories": [("items", "category")],
-        "units": [("items", "unit")],
-        "cities": [("parties", "cityCode"), ("warehouses", "cityCode")],
-        "warehouses": [("items", "openingWarehouseId")],
-    }.get(kind, []):
-        if any(r.get(key) in (rid, row["code"]) for r in m[collection]):
-            return True
+    for collection, fields in MASTER_REFERENCES.items():
+        for key, target, _ in fields:
+            if target == kind and any(r.get(key) in (rid, row["code"]) for r in m[collection]):
+                return True
     keys = {
         "items": ["itemId"],
         "parties": ["partyId", "accountId", "debitId", "creditId"],
@@ -179,8 +187,6 @@ def save_master(conn, b, u, kind, v, remove=False):
         if old and old["accountType"] != typ and used(conn, category, old):
             raise ValueError("Account type is in use.")
         r["accountType"] = typ
-        if r.get("cityCode") and not any(c["code"] == r["cityCode"] for c in m["cities"]):
-            raise ValueError("Select an existing city.")
         r["creditLimit"] = number(r.get("creditLimit"))
         if r.get("paymentTerms") is not None:
             r["paymentTerms"] = integer(r["paymentTerms"], 3650)
@@ -212,22 +218,36 @@ def save_master(conn, b, u, kind, v, remove=False):
         r["openingWarehouseId"] = (old or {}).get("openingWarehouseId") or next(
             (w["id"] for w in m["warehouses"] if w["active"]), None
         )
-    r.update(metadata(u, old))
+    for key, target, label in MASTER_REFERENCES.get(category, ()):
+        value = r.get(key)
+        if value not in (None, "") and not any(
+            value in (choice["id"], choice["code"]) for choice in m[target]
+        ):
+            raise ValueError(f"Select an existing {label}.")
+    change = metadata(u, old)
+    r.update(change)
     conn.execute(
         """INSERT INTO master(kind,id,code,details) VALUES(%s,%s,%s,%s) ON CONFLICT(kind,id) DO UPDATE SET code=excluded.code,details=excluded.details""",
         (category, r["id"], r["code"], js(r)),
     )
-    if old and category == "cities" and old["code"] != r["code"]:
-        conn.execute(
-            "UPDATE master SET details=jsonb_set(details,'{cityCode}',%s) WHERE kind IN ('parties','warehouses') AND details->>'cityCode'=%s",
-            (js(r["code"]), old["code"]),
-        )
+    if old and old["code"] != r["code"] and old["code"] != old["id"]:
+        # Some imported records store a code in place of its stable ID.
+        for collection, fields in MASTER_REFERENCES.items():
+            for key, target, _ in fields:
+                if target == category:
+                    conn.execute(
+                        """UPDATE master SET details=jsonb_set(details,%s,%s) || %s
+                        WHERE kind=%s AND details->>%s=%s""",
+                        ([key], js(r["code"]), js(change), collection, key, old["code"]),
+                    )
     rebuild(conn, b["settings"])
     add_event(conn, u, "Edited master" if old else "Created master", r["code"], old, r)
     return r if financial(u) else dict(r, openingBalance=0)
 
 
 def references(conn, d, m, old=None):
+    if d["kind"] in WALK_IN_KINDS and d.get("partyId") == WALK_IN_ACCOUNT:
+        d.pop("partyId")
     categories = {
         "partyId": "parties",
         "cashId": "cash",
@@ -262,11 +282,11 @@ def references(conn, d, m, old=None):
                 (r["reference"],),
             ).fetchone()
             if target:
-                kinds = ("purchase",) if d["kind"] == "purchase-return" else ("sale", "counter")
+                kinds = RETURN_INVOICE_KINDS.get(d["kind"], ("sale", "counter"))
                 if (
                     target["kind"] not in kinds
                     or target["status"] != "posted"
-                    or target["source"].get("partyId") != r.get("partyId")
+                    or invoice_party(target["source"]) != invoice_party(r)
                     or (target["day"].isoformat(), target["sequence"]) >= (d["date"], d["order"])
                 ):
                     raise ValueError("Select an earlier invoice for this party.")

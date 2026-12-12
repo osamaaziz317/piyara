@@ -2,6 +2,7 @@
 .cash-filters :is(input, select) { width: 100%; }
 .cash-actions { display: flex; justify-content: space-between; gap: 10px; width: 100%; max-width: 816px; margin-inline: auto; }
 .cash-preview { min-width: 0; overflow-x: auto; }
+.cash-preview + .pagination-bar { max-width: 816px; margin-inline: auto; }
 
 .cash-sheet {
   --cash-red: #790a0f;

@@ -4,7 +4,7 @@ import hmac
 from uuid import UUID
 
 from . import commands, queries, reports, security
-from .books import accounts
+from .books import accounts, preview_opening
 from .db import (
     FINANCIAL,
     WORKSPACE_ID,
@@ -68,6 +68,15 @@ def read(conn, b, u, op, args):
         return queries.browse(conn, u, *args)
     if op == "dashboard":
         return queries.dashboard(conn, u, b, *args)
+    if op == "previewOpening":
+        (draft,) = args
+        if not isinstance(draft, dict):
+            raise TypeError("Enter an opening voucher draft.")
+        security.require(u, "financial", "edit" if draft.get("id") else "add")
+        lines = draft.get("lines")
+        if not isinstance(lines, list) or any(not isinstance(line, dict) for line in lines):
+            raise TypeError("Enter opening inventory lines.")
+        return preview_opening(conn, b["settings"], draft)
     if op == "stockFor":
         if not any(security.allowed(u, s) for s in ("coding", "financial", "inventory")):
             raise PermissionError("Stock access denied.")

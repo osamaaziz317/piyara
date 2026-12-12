@@ -1,5 +1,6 @@
 import { DOCUMENT_TYPES } from './demo-seed.js';
 import { printRecord } from './entry-ui.js';
+import { paginateView } from './pagination.js';
 import { options } from './secondary-components.js';
 import { formatDateInput, parseDateInput } from './ui.js';
 
@@ -123,13 +124,15 @@ function renderStatement(page, ui, filters) {
   const canPrint = ui.demo.can('reports', 'print');
   page.innerHTML = `<div class="cash-actions no-print">
     <button class="btn btn-secondary" type="button" data-cash-back>${ui.icon('arrow-left')} Filters</button>
-    ${canPrint ? `<button class="btn btn-secondary" type="button" data-cash-print>${ui.icon('printer')} Print</button>` : ''}
+    ${canPrint ? `<button class="btn btn-print" type="button" data-cash-print>${ui.icon('printer')} Print</button>` : ''}
   </div><div class="cash-preview"></div>`;
   const preview = page.querySelector('.cash-preview');
+  const paginateStatement = paginateView(preview, { label: 'Cash statement', selector: '.cash-sheet', pageSize: 1 });
   let revision = ui.demo.revision();
   const render = () => {
     const printed = `${shortDate(ui.today())} ${time.format(new Date())}`;
     preview.innerHTML = statementSheets(ui, ui.demo.reportData(report, filters), printed);
+    paginateStatement();
   };
   render();
   const fontLoading = document.fonts.status === 'loading';
@@ -219,13 +222,24 @@ export function renderCashStatement(ui) {
     return { fromDate, toDate, invalid };
   }
 
+  let opening = false;
   function open() {
-    const { fromDate, toDate, invalid } = validateDateRange();
-    if (invalid) {
-      invalid.reportValidity();
-      return;
-    }
-    ui.go(route, { open: true, filters: { from: fromDate, to: toDate, account: account.value, search: search.value } });
+    if (opening) return;
+    opening = true;
+    // Removing the focused field can dispatch a change event during navigation.
+    queueMicrotask(async () => {
+      try {
+        if (!page.isConnected || page.hidden) return;
+        const { fromDate, toDate, invalid } = validateDateRange();
+        if (invalid) {
+          invalid.reportValidity();
+          return;
+        }
+        await ui.go(route, { open: true, filters: { from: fromDate, to: toDate, account: account.value, search: search.value } });
+      } finally {
+        opening = false;
+      }
+    });
   }
 
   form.addEventListener('change', event => { if (event.target === account || event.target === to) open(); });

@@ -1,5 +1,5 @@
 import { calculateDocumentTotals } from "./demo.js";
-import { lineDiscountPercentage, voucherLines, voucherLineTotal } from "./demo-accounting.js";
+import { lineDiscountAmount, lineDiscountPercentage, voucherLines, voucherLineTotal } from "./demo-accounting.js";
 import { masterDefinitions, masterGroups, renderMaster } from "./masters.js";
 import { feedbackSound, formatDateInput, parseDateInput, formatGroupedNumber, negativeMoney, parseGroupedNumber } from "./ui.js";
 import {
@@ -19,12 +19,19 @@ const tradeTypes = {
   purchase: { title: "Purchase", urdu: "خریداری", description: "Enter a supplier invoice and receive stock.", icon: "truck", party: "suppliers", partyLabel: "Supplier account", rate: "purchase", payment: "Paid amount" },
   counter: { title: "Counter sale", urdu: "نقد فروخت", description: "Ring up a sale and record cash received at the counter.", icon: "shopping-cart", party: "customers", partyLabel: "Customer (optional for fully paid sales)", rate: "sale", payment: "Cash received" },
   sale: { title: "Sale credit", urdu: "ادھار فروخت", description: "Create a credit invoice and track what the customer owes.", icon: "receipt", party: "customers", partyLabel: "Party account", rate: "sale", payment: "Initial payment" },
-  "purchase-return": { title: "Purchase return", urdu: "خریداری واپسی", description: "Record stock returned and the supplier adjustment.", icon: "undo", party: "suppliers", partyLabel: "Supplier account", rate: "purchase", returnType: "Purchase invoice" },
-  "sale-return": { title: "Sale return", urdu: "فروخت واپسی", description: "Receive returned stock and credit the customer’s account.", icon: "undo", party: "customers", partyLabel: "Customer account", rate: "sale", returnType: "Sale invoice" },
+  "purchase-return": { title: "Purchase return", urdu: "خریداری واپسی", description: "Record stock returned and the supplier adjustment.", icon: "undo", party: "suppliers", partyLabel: "Supplier account", rate: "purchase", payment: "Refund received", returnType: "Purchase invoice" },
+  "sale-return": { title: "Sale return", urdu: "فروخت واپسی", description: "Receive returned stock and credit the customer’s account.", icon: "undo", party: "customers", partyLabel: "Customer (optional for a full walk-in refund)", rate: "sale", payment: "Refund paid", returnType: "Sale invoice" },
   "breakage-receive": { title: "Breakage receive", urdu: "ٹوٹا مال وصول", description: "Receive damaged goods into breakage stock.", icon: "package", party: "parties", partyLabel: "Party account", rate: "purchase", damaged: true },
   "breakage-dispatch": { title: "Breakage dispatch", urdu: "ٹوٹا مال روانگی", description: "Dispatch damaged goods and reduce breakage stock.", icon: "truck", party: "parties", partyLabel: "Party account", rate: "purchase", damaged: true }
 };
 
+const entryDefinitions = { coding: masterDefinitions, financial: journalTypes, inventory: tradeTypes };
+
+export function entrySymbol(section, name) {
+  return entryDefinitions[section]?.[name]?.icon;
+}
+
+const stockStep = 0.0001;
 const openingTypes = ["Party", "Supplier", "Customer", "Cash", "Bank", "Inventory"];
 const openingLists = { Party: "parties", Supplier: "suppliers", Customer: "customers", Cash: "cash", Bank: "banks" };
 const financialDescription = "Post receipts, payments, journals, transfers and opening balances.";
@@ -136,8 +143,8 @@ function openingFields(ui, type, record, step) {
     return [
       lookupControl(ui, "Item", "itemId", record.itemId, rowsFor(ui, "items", record.itemId), { required: true }),
       lookupControl(ui, "Warehouse", "warehouseId", record.warehouseId, rowsFor(ui, "warehouses", record.warehouseId), { required: true }),
-      entryField(ui, "Opening quantity", "quantity", record.quantity ?? "", { type: "number", step: 0.0001, min: 0.0001, required: true }),
-      entryField(ui, "Opening rate", "rate", record.rate ?? "", { type: "number", step: 0.0001, moneyInput: true, required: true })
+      entryField(ui, "Opening quantity", "quantity", record.quantity ?? "", { type: "number", step: stockStep, min: stockStep, required: true }),
+      entryField(ui, "Opening rate", "rate", record.rate ?? "", { type: "number", step: stockStep, moneyInput: true, required: true })
     ].join("");
   }
   return [
@@ -233,7 +240,11 @@ function documentMarkup(ui, record, def, options = {}) {
   const profile = ui.demo.profile();
   const thermalReceipt = options.thermalReceipt === true;
   const kindName = ui.escape(def.title);
-  const amount = value => ui.escape(ui.money(value, options.noDecimals ? 0 : (record.voucherLines ? record.precision : undefined)));
+  const amount = value => ui.escape(ui.money(value, record.precision));
+  const rate = value => {
+    const decimals = String(value ?? "").split(".")[1]?.length ?? 0;
+    return ui.escape(ui.money(value, Math.max(record.precision ?? ui.demo.settings().decimalPrecision ?? 2, decimals)));
+  };
   const isInventoryDocument = Array.isArray(record.lines);
   const isBreakageDocument = ["breakage-receive", "breakage-dispatch"].includes(record.kind);
   const items = record.lines?.length ? new Map(ui.demo.list("items").map(item => [String(item.id), item])) : new Map();
@@ -242,7 +253,7 @@ function documentMarkup(ui, record, def, options = {}) {
     const item = items.get(String(line.itemId));
     return `<tr><td class="entry-line-number"><span>${index + 1}</span></td>
       <td>${item ? bilingual(item, ui) : ui.escape(line.item || line.itemName || "Item")}</td>
-      <td>${ui.escape(line.quantity)}</td><td>${amount(line.rate)}</td>
+      <td>${ui.escape(line.quantity)}</td><td>${rate(line.rate)}</td>
       ${hasLineDiscount ? `<td class="entry-line-discount-col">${line.discount > 0 ? `${lineDiscountPercentage(line)}%` : "—"}</td>` : ""}
       <td>${amount(line.total ?? (line.quantity * line.rate))}</td></tr>`;
   }) || [];
@@ -278,7 +289,7 @@ function documentMarkup(ui, record, def, options = {}) {
       ${record.reference ? `<div><dt>Reference</dt><dd dir="auto">${ui.escape(record.reference)}</dd></div>` : ""}
       ${record.dueDate && !isInventoryDocument ? `<div><dt>Due date</dt><dd>${ui.escape(ui.date(record.dueDate))}</dd></div>` : ""}
       ${ledgerFields}
-      ${record.quantity ? `<div><dt>Quantity</dt><dd>${ui.escape(record.quantity)}</dd></div><div><dt>Rate</dt><dd>${amount(record.rate)}</dd></div>` : ""}
+      ${record.quantity ? `<div><dt>Quantity</dt><dd>${ui.escape(record.quantity)}</dd></div><div><dt>Rate</dt><dd>${rate(record.rate)}</dd></div>` : ""}
       ${record.openingType ? `<div><dt>Balance side</dt><dd>${ui.escape(record.openingType)}</dd></div>` : ""}
     </dl>
     ${voucherLineMarkup(ui, record)}
@@ -297,7 +308,7 @@ function documentMarkup(ui, record, def, options = {}) {
         ` : isInventoryDocument ? `
         <div class="entry-document-total-secondary"><span class="entry-document-total-label"><strong>Total</strong></span><strong>${amount(actualTotal)}</strong></div>
           ${hasDiscount ? `<div class="entry-document-total-secondary"><span class="entry-document-total-label"><strong>${isBreakageDocument ? "Total commission" : "Total discount"}</strong></span><strong>${amount(totalDiscount)}</strong></div>` : ""}
-        ${record.paid > 0 ? `<div><span>Paid</span><strong>${amount(record.paid)}</strong></div>` : ""}
+        ${record.paid > 0 ? `<div><span>${def.returnType ? def.payment : "Paid"}</span><strong>${amount(record.paid)}</strong></div>` : ""}
         <div><span class="entry-document-total-label"><strong>Total bill</strong></span><strong>${amount(record.total ?? record.amount ?? 0)}</strong></div>
       ` : `
         <div><span>Grand total</span><strong>${amount(record.total ?? record.amount ?? 0)}</strong></div>
@@ -337,7 +348,7 @@ function renderDocument(section, kind, ui) {
     const contact = [profile.address, profile.phone].filter(Boolean).map(ui.escape).join(" · ");
     const hasLogo = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(profile.logo || "");
     printRecord(`<div class="${printClass}">${hasLogo ? `<img class="entry-print-logo" src="${ui.escape(profile.logo)}" alt="">` : ""}
-      ${documentMarkup(ui, record, def, { thermalReceipt: kind === "counter", noDecimals: Boolean(trade) })}${contact ? `<p class="entry-print-contact">${contact}</p>` : ""}</div>`);
+      ${documentMarkup(ui, record, def, { thermalReceipt: kind === "counter" })}${contact ? `<p class="entry-print-contact">${contact}</p>` : ""}</div>`);
   }
 
   async function cancel(record, onDone) {
@@ -366,7 +377,7 @@ function renderDocument(section, kind, ui) {
       <div class="entry-modal-actions">
         ${posted && allowed("delete") ? button(ui, "remove", "Cancel transaction", "trash", "ghost", "F8") : ""}
         <div>
-          ${allowed("print") ? button(ui, "print", "Print", "printer", "secondary", "F7") : ""}
+          ${allowed("print") ? button(ui, "print", "Print", "printer", "print", "F7") : ""}
           ${posted && allowed("edit") ? button(ui, "edit", "Edit transaction", "edit", "primary", "F4") : ""}
         </div>
       </div>`;
@@ -493,7 +504,8 @@ function renderDocument(section, kind, ui) {
     const record = existing || {};
     const settings = ui.demo.settings();
     const precision = Math.max(0, Math.min(4, Number(existing?.precision ?? settings.decimalPrecision ?? 2)));
-    const step = Math.pow(10, -precision);
+    const step = 1 / (10 ** precision);
+    const walkIn = kind === "counter" || kind === "sale-return";
     const form = document.createElement("form");
     form.className = "entry-posting";
     form.noValidate = !trade;
@@ -507,7 +519,7 @@ function renderDocument(section, kind, ui) {
       ui, label, name, value, rowsFor(ui, collection, value), options
     );
     const tradeHeader = trade ? [
-      lookup(trade.partyLabel, "partyId", trade.party, record.partyId, { required: kind !== "counter", placeholder: kind === "counter" ? "Walk-in customer" : "Search party accounts", title: trade.party === "suppliers" ? "Supplier accounts" : "Party accounts" }),
+      lookup(trade.partyLabel, "partyId", trade.party, record.partyId, { required: !walkIn, placeholder: walkIn ? "Walk-in customer" : "Search party accounts", title: trade.party === "suppliers" ? "Supplier accounts" : "Party accounts" }),
       lookup("Warehouse", "warehouseId", "warehouses", currentWarehouse, { required: true }),
       kind === "sale" ? entryField(ui, "Payment terms (days)", "terms", record.terms === null ? "" : record.terms ?? settings.paymentTerms ?? 30, { type: "number", step: 1, max: 3650 }) : "",
       trade.returnType ? entryField(ui, `${trade.returnType} reference`, "reference", record.reference, { hint: "Enter the original invoice number if available." })
@@ -532,16 +544,16 @@ function renderDocument(section, kind, ui) {
       <section class="card entry-form-card entry-totals-card">
         <div class="entry-form-grid form-grid entry-settlement">
           ${trade.payment ? lookup("Cash or bank account", "cashId", "settlement", currentCash) : ""}
-          ${trade.payment ? entryField(ui, trade.payment, "paid", record.paid ?? 0, { type: "number", step: 1, moneyInput: true }) : ""}
+          ${trade.payment ? entryField(ui, trade.payment, "paid", record.paid ?? 0, { type: "number", step, moneyInput: true }) : ""}
           ${noteField(ui, record.narration)}
           <p class="inline-error entry-field-wide" data-calculation-error role="alert" hidden></p>
         </div>
         <div class="entry-totals">
           <div><span>Subtotal</span><strong data-total="subtotal"></strong></div>
-          ${trade.damaged ? `<div><span>Total commission</span><strong data-total="totalDiscount"></strong></div>` : `<div><label class="entry-totals-input"><span>Invoice discount</span>${textInput("discount", formatGroupedNumber(record.discount ?? 0), ui, 'type="text" data-money-input data-money-min="0" data-money-step="1" data-enter inputmode="decimal"')}</label></div>
+          ${trade.damaged ? `<div><span>Total commission</span><strong data-total="totalDiscount"></strong></div>` : `<div><label class="entry-totals-input"><span>Invoice discount</span>${textInput("discount", formatGroupedNumber(record.discount ?? 0), ui, `type="text" data-money-input data-money-min="0" data-money-step="${step}" data-enter inputmode="decimal"`)}</label></div>
             <div><span>Total discount</span><strong data-total="totalDiscount"></strong></div>`}
           <div class="entry-grand-total"><span>Grand total</span><strong data-total="total"></strong></div>
-          ${trade.payment || kind === "sale" ? '<div><span>Remaining balance</span><strong data-total="balance"></strong></div>' : ""}
+          ${trade.payment || kind === "sale" ? '<div><span data-balance-label>Remaining balance</span><strong data-total="balance"></strong></div>' : ""}
         </div>
       </section>` : "";
     form.innerHTML = `
@@ -557,6 +569,7 @@ function renderDocument(section, kind, ui) {
         </div>
       </section>
       ${lineTable}${totals}
+      ${kind === "opening" ? '<p class="inline-error" data-opening-preview-error role="alert" hidden></p>' : ""}
       <p class="inline-error entry-posting-error" role="alert" hidden></p>
       <div class="entry-form-actions">
         ${existing ? button(ui, "add", "Cancel edit", "arrow-left", "ghost") : allowed("add") ? button(ui, "add", "New entry", "plus", "ghost", "F3") : ""}
@@ -565,7 +578,7 @@ function renderDocument(section, kind, ui) {
           <div class="entry-grand-total"><span>Voucher total</span><strong data-total="total"></strong></div>
         </section>` : ""}
         <div>
-          ${allowed("print") ? button(ui, "save-print", "Save and print", "printer") : ""}
+          ${allowed("print") ? button(ui, "save-print", "Save and print", "printer", "print") : ""}
           ${button(ui, "save", existing ? "Save changes" : (trade ? "Save invoice" : "Save voucher"), "check", "primary", "F6")}
         </div>
       </div>`;
@@ -602,7 +615,7 @@ function renderDocument(section, kind, ui) {
       const rowFields = control.closest("[data-voucher-line]");
       const source = name === "accountId" ? openingLists[rowFields.querySelector('[name="openingKind"]').value] : sources[name];
       const options = rowsFor(ui, source, input.value);
-      if (kind === "counter" && name === "partyId") {
+      if (walkIn && name === "partyId") {
         options.unshift({ id: "", code: "—", name: "Walk-in customer", urdu: "کاؤنٹر خریدار" });
       }
       if (kind === "transfer" && name === "methodId") {
@@ -618,8 +631,8 @@ function renderDocument(section, kind, ui) {
           if (name === "partyId" && kind === "sale") get("terms").value = row.paymentTerms ?? "";
           if (kind === "opening" && name === "itemId") {
             rowFields.querySelector('[name="rate"]').value = formatGroupedNumber(row.purchasePrice || 0);
-            updateTotals();
           }
+          if (kind === "opening") updateTotals();
           trackDraft();
         },
         next: () => {
@@ -636,12 +649,10 @@ function renderDocument(section, kind, ui) {
         const quantity = Number(value("quantity"));
         const rate = Number(parseGroupedNumber(value("rate")));
         const percent = Number(parseGroupedNumber(value("discountPercent")));
-        const factor = 10 ** precision;
-        const gross = Math.round((quantity * rate + Number.EPSILON) * factor) / factor;
         return {
           itemId: row.dataset.itemId || "",
           quantity, rate,
-          discount: Math.round((gross * percent / 100 + Number.EPSILON) * factor) / factor,
+          discount: lineDiscountAmount(quantity, rate, percent, precision),
           tax: Number(row.dataset.tax || 0),
         };
       }).filter(row => row.itemId);
@@ -657,35 +668,104 @@ function renderDocument(section, kind, ui) {
 
     function setTotal(name, value) {
       const target = form.querySelector(`[data-total="${name}"]`);
-      if (target) target.textContent = ui.money(value || 0, trade ? undefined : precision);
+      if (target) target.textContent = ui.money(value || 0, precision);
+    }
+
+    let openingPreview;
+    function updateOpeningTotal(lines, otherUnits) {
+      const date = parseEntryDate(get("date").value);
+      const warning = form.querySelector("[data-opening-preview-error]");
+      if (!date || !lines.length) {
+        clearTimeout(openingPreview?.timer);
+        openingPreview = null;
+        errors(warning, "");
+        setTotal("total", otherUnits / 10000);
+        return;
+      }
+
+      const draft = { date, id: existing?.id, lines };
+      const key = JSON.stringify([ui.demo.revision(), draft]);
+      if (openingPreview?.key === key) {
+        openingPreview.otherUnits = otherUnits;
+        if (openingPreview.inventoryUnits !== undefined) {
+          setTotal("total", (openingPreview.inventoryUnits + otherUnits) / 10000);
+        }
+        return;
+      }
+
+      clearTimeout(openingPreview?.timer);
+      const pending = { key, otherUnits };
+      openingPreview = pending;
+      const target = form.querySelector('[data-total="total"]');
+      target.textContent = "Calculating…";
+      errors(warning, "");
+      pending.timer = setTimeout(async () => {
+        if (!form.isConnected || openingPreview !== pending) return;
+        try {
+          pending.inventoryUnits = Math.round(await ui.demo.previewOpening(draft) * 10000);
+          if (form.isConnected && openingPreview === pending) {
+            setTotal("total", (pending.inventoryUnits + pending.otherUnits) / 10000);
+          }
+        } catch (error) {
+          if (!form.isConnected || openingPreview !== pending) return;
+          openingPreview = null;
+          target.textContent = "—";
+          errors(warning, error.message);
+        }
+      }, 120);
     }
 
     function updateTotals() {
       if (!trade) {
-        const total = voucherRows().reduce((sum, row) => {
+        const inventory = [];
+        const units = voucherRows().reduce((sum, row) => {
+          const values = rowValues(row);
+          if (kind === "opening" && values.openingKind === "Inventory") {
+            const { itemId, warehouseId, quantity, rate } = values;
+            if (itemId && warehouseId && Number(quantity) > 0 && rate !== "") {
+              inventory.push({ itemId, warehouseId, quantity, rate });
+            }
+            return sum;
+          }
           try {
-            return sum + Math.round(voucherLineTotal(kind, rowValues(row), precision) * 10000);
+            return sum + Math.round(voucherLineTotal(kind, values, precision) * 10000);
           } catch {
             return sum;
           }
-        }, 0) / 10000;
-        for (const name of ["total", "debit", "credit"]) setTotal(name, total);
+        }, 0);
+        if (kind === "opening") {
+          updateOpeningTotal(inventory, units);
+          return;
+        }
+        for (const name of ["total", "debit", "credit"]) setTotal(name, units / 10000);
         return;
       }
       let sums;
-      const issue = form.querySelector("[data-calculation-error]");
+      let problem = "";
       try {
         sums = calculateDocumentTotals({ lines: lineRows(), discount: Number(parseGroupedNumber(get("discount")?.value || 0)) }, precision);
-        errors(issue, "");
       } catch (error) {
-        errors(issue, error.message);
-        sums = { subtotal: 0, lineDiscount: 0, tax: 0, total: 0, lines: [] };
+        problem = error.message;
+        sums = { subtotal: 0, lineDiscount: 0, discount: 0, tax: 0, total: 0, lines: [] };
       }
       const paidControl = get("paid");
-      if (kind === "counter" && !paidControl.dataset.manual) paidControl.value = formatGroupedNumber(sums.total.toFixed(precision));
+      if (kind === "counter" && !paidControl.dataset.manual && !problem) {
+        paidControl.value = formatGroupedNumber(sums.total.toFixed(precision));
+      }
+      const remaining = sums.total - Number(parseGroupedNumber(paidControl?.value || 0));
+      const overpaid = !problem && remaining < 0;
+      if (overpaid) {
+        const [payment, documentType] = trade.returnType ? ["refund", "return"] : ["payment", "invoice"];
+        problem = `The ${payment} amount exceeds the ${documentType} total. Enter ${ui.money(sums.total, precision)} or less.`;
+      }
+      errors(form.querySelector("[data-calculation-error]"), problem);
       for (const name of ["subtotal", "total"]) setTotal(name, sums[name]);
       setTotal("totalDiscount", sums.lineDiscount + sums.discount);
-      setTotal("balance", Math.max(0, sums.total - Number(parseGroupedNumber(paidControl?.value || 0))));
+      const balanceLabel = form.querySelector("[data-balance-label]");
+      if (balanceLabel) {
+        balanceLabel.textContent = overpaid ? (trade.returnType ? "Excess refund" : "Overpayment") : "Remaining balance";
+        setTotal("balance", overpaid ? -remaining : Math.max(0, remaining));
+      }
       let index = 0;
       for (const row of selectLines()) {
         const totalCell = row.querySelector("[data-line-total]");
@@ -710,6 +790,7 @@ function renderDocument(section, kind, ui) {
           }
         }
       }
+      return !problem;
     }
 
     function addLine(line = {}, focus = false) {
@@ -738,13 +819,13 @@ function renderDocument(section, kind, ui) {
         const constraints = money
           ? `data-money-input data-money-min="${min}" data-money-step="${key === "discountPercent" ? "any" : step}" ${max != null ? `data-money-max="${max}"` : ""}`
           : `min="${min}" step="${step}" ${max != null ? `max="${max}"` : ""}`;
-        return `<input type="${money ? "text" : "number"}" inputmode="${money ? "decimal" : "numeric"}" ${constraints} data-enter data-line-input="${key}" aria-label="${placeholder}" ${required ? "required" : ""} ${selected ? "" : "disabled"}
+        return `<input type="${money ? "text" : "number"}" inputmode="decimal" ${constraints} data-enter data-line-input="${key}" aria-label="${placeholder}" ${required ? "required" : ""} ${selected ? "" : "disabled"}
           value="${ui.escape(value)}" placeholder="${placeholder === "Quantity" ? "0" : "0.00"}">`;
       };
       row.innerHTML = `<td class="entry-line-number"><span data-line-number></span></td>
         <td><button type="button" class="entry-select" data-enter data-line-item aria-label="Select item" aria-haspopup="dialog"><span data-selection>${label}</span>${icon(ui, "search", 16)}</button></td>
-        <td>${valueInput("quantity", "Quantity", 1, 1, null, true)}</td>
-        <td>${valueInput("rate", "Rate", 1, 0, null, true)}</td>
+        <td>${valueInput("quantity", "Quantity", stockStep, stockStep, null, true)}</td>
+        <td>${valueInput("rate", "Rate", stockStep, 0, null, true)}</td>
         <td>${valueInput("discountPercent", trade.damaged ? "Commission %" : "Discount %", 0.01, 0, 100)}<small class="entry-line-discount" data-line-discount hidden></small></td>
         <td class="entry-line-amount" data-line-value>—</td>
         <td class="entry-line-amount" data-line-total>—</td>
@@ -915,7 +996,7 @@ function renderDocument(section, kind, ui) {
         return false;
       }
       if (trade) {
-        if (!form.reportValidity() || !validLookups(form)) return;
+        if (!form.reportValidity() || !updateTotals() || !validLookups(form)) return;
         for (const [key, value] of new FormData(form)) {
           if (key === "date" || key === "number") continue;
           data[key] = key === "terms" && value === "" ? null
@@ -956,7 +1037,10 @@ function renderDocument(section, kind, ui) {
     if (trade) {
       for (const line of initialRows(record)) addLine(line);
       addLine();
-      if (existing && get("paid")) get("paid").dataset.manual = "true";
+      const paid = get("paid");
+      if (existing && paid && (kind !== "counter" || record.paid !== record.total)) {
+        paid.dataset.manual = "true";
+      }
     } else {
       if (existing) {
         for (const line of voucherLines(record)) addLine({ ...line, accountId: line.accountId || (kind === "opening" ? line.partyId || line.cashId : "") });
@@ -1025,8 +1109,8 @@ function renderDocument(section, kind, ui) {
     form.addEventListener("change", event => {
       if (event.target.name === "openingKind") {
         event.target.closest("[data-voucher-line]").querySelector("[data-opening-fields]").innerHTML = openingFields(ui, event.target.value, {}, step);
-        updateTotals();
       }
+      if (kind === "opening") updateTotals();
       trackDraft();
     });
     form.addEventListener("keydown", event => {
@@ -1065,12 +1149,14 @@ function renderDocument(section, kind, ui) {
     }
 
     editor = {
-      form, save, data: () => JSON.stringify([
+      form, save, updateTotals, data: () => JSON.stringify([
         get("date").value,
-        trade ? [...new FormData(form)].filter(([key]) => !["date", "number", "paid"].includes(key)).map(([key, value]) => [
-          key, form.elements.namedItem(key)?.matches?.("[data-money-input]") ? parseGroupedNumber(value) : value
-        ]) : voucherRows().map(rowValues),
-        get("paid")?.dataset.manual ? parseGroupedNumber(get("paid").value) : "", trade ? lineRows() : []
+        trade ? [...new FormData(form)].filter(([key]) => !["date", "number"].includes(key)).map(([key, value]) => {
+          if (!form.elements.namedItem(key)?.matches?.("[data-money-input]")) return [key, value];
+          const amount = parseGroupedNumber(value);
+          return [key, key === "paid" && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(amount) ? Number(amount) : amount];
+        }) : voucherRows().map(rowValues),
+        trade ? lineRows() : []
       ]),
       search: () => {
         const control = document.activeElement;
@@ -1117,6 +1203,9 @@ function renderDocument(section, kind, ui) {
     if (event.target.closest('[data-action="browse"]')) browse();
     if (event.target.closest('[data-action="cash-statement"]')) ui.go("reports.cash-statement", {});
   });
+  if (kind === "opening") {
+    page.addEventListener("fm:show", () => editor.updateTotals?.());
+  }
   ui.setActions(actions);
   renderEditor(null, ui.params?.payeeId);
 

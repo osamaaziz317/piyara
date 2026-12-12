@@ -1,0 +1,39 @@
+# Build the private Windows installer
+
+Use the setup package on Windows 11 x64. The operator approves the Windows admin prompt and opens the desktop shortcut as the shop's Windows user. FM Solutions asks for a new application owner password the first time. Staff accounts keep their roles and can receive new passwords in Users & permissions.
+
+## Freeze the release snapshot
+
+On the Linux shop workstation, use the configured PostgreSQL 18 connection and an unused private output directory from the repository root.
+
+```sh
+.venv/bin/python -m installer.freeze_seed build/private/release-1
+```
+
+Keep `shop-starting-data.dump` and `seed-manifest.json` together. The build reads one consistent snapshot and sanitizes logins in a temporary database. Copy both files and this source tree to the private Windows build environment. Keep the dump, checksums and produced Setup executables in private storage because the package contains the shop's records.
+
+## Build Setup.exe
+
+Install 64-bit Python 3.12 and Inno Setup 6.7.4 or later on the build machine. Obtain the PostgreSQL 18 x64 binary zip, a pinned Chromium x64 distribution with its notices, and the Microsoft Visual C++ x64 redistributable. Use the unpacked PostgreSQL directory that contains `bin`, `lib` and `share` and the Chromium directory that contains `chrome.exe`. Retain the exact vendor inputs or their hashes for repeat builds. [PostgreSQL downloads](https://www.postgresql.org/download/windows/) · [Chromium distribution](https://www.chromium.org/getting-involved/download-chromium/) · [Inno Setup](https://jrsoftware.org/inno-setup/downloads) · [Microsoft VC++ redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+
+```powershell
+py -3.12 -m venv .venv-release
+.\.venv-release\Scripts\python -m pip install -r installer\requirements-windows.txt
+.\.venv-release\Scripts\python installer\build_setup.py --version 1.0.0 `
+  --postgres C:\release-inputs\pgsql `
+  --chromium C:\release-inputs\chrome-win `
+  --vc-redist C:\release-inputs\vc_redist.x64.exe `
+  --seed C:\release-inputs\release-1 `
+  --iscc 'C:\Program Files\Inno Setup 7\ISCC.exe'
+```
+
+The build writes `dist\windows\FM Solutions Setup.exe` and its SHA-256 file. Run the [Windows release checks](../docs/windows-installer-plan.md#5-verify-the-release-on-clean-windows-machines), including the offline browser fallback, before distributing the installer.
+
+## Repair and recovery
+
+- If Setup reports corrupted files, compare the copy on the Windows PC with the release checksum. Run `Get-FileHash -Algorithm SHA256 -LiteralPath '.\FM Solutions Setup.exe'` in PowerShell from the folder containing Setup. For a mismatched hash, transfer the release again. If the release is provided as a ZIP, extract all its files to a local folder before running Setup.
+- If FM Solutions opens with an incomplete database setup message, close the app and run `FM Solutions Database Repair.exe` from the shop user's desktop. It uses the installed app and PostgreSQL files and resumes database setup. To compile the repair package from a staged release payload, pass `/DDatabaseRepair=1` to ISCC when compiling `installer\fm-solutions.iss`.
+- Close FM Solutions before running Setup again. Start Setup from the shop user’s desktop so Windows can identify that account even if someone else supplies the UAC credentials.
+- Run the same release to retry an interrupted first install. The setup log contains the first failure. Service and data ownership checks run before any recovery actions. The automatic retry recognizes the committed seed by its manifest.
+- Ordinary uninstall removes the service and executables. The database and connection settings remain in `%ProgramData%\FM Solutions`. Reinstall on the same PC uses those books and the existing owner login.
+- Before a schema upgrade, Setup places the previous application and an archive of the current database under `%ProgramData%\FM Solutions\recovery`. For recovery, restore that archive to a separate empty PostgreSQL database, validate the totals, then switch back to the paired application with the recovered books. Keep a copy of the whole recovery directory while resolving the incident.

@@ -7,6 +7,9 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from .db import FINANCIAL, TITLES, js, masters
 
 ZERO = Decimal(0)
+WALK_IN_ACCOUNT = "@walk-in"
+WALK_IN_KINDS = {"counter", "sale-return"}
+RETURN_INVOICE_KINDS = {"sale-return": ("sale", "counter"), "purchase-return": ("purchase",)}
 SYSTEM = [
     ("inventory", "1200", "Inventory", "کارآمد اسٹاک", "Inventory", "Asset"),
     ("damaged", "1210", "Damaged Inventory", "خراب اسٹاک", "Inventory", "Asset"),
@@ -80,6 +83,10 @@ def accounts(m):
     return {r["id"]: r for r in rows}
 
 
+def invoice_party(doc):
+    return doc.get("partyId") or WALK_IN_ACCOUNT
+
+
 def trade_totals(doc, p):
     lines = []
     for raw in doc.get("lines", []):
@@ -136,6 +143,19 @@ class Posting:
         self.default_warehouse = next((r["id"] for r in self.masters["warehouses"]), None)
         self.lots = {}
 
+    def prior_lots(self, key):
+        row = self.conn.execute(
+            "SELECT lots FROM movement WHERE item=%s AND warehouse=%s AND damaged=%s ORDER BY id DESC LIMIT 1",
+            key,
+        ).fetchone()
+        return row["lots"] if row else []
+
+    def record_movement(self, doc, key, quantity, value):
+        self.conn.execute(
+            "INSERT INTO movement(document_id,item,warehouse,damaged,day,quantity,value,lots) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+            (doc.get("id"), *key, doc.get("date"), quantity, value, js(self.lots[key])),
+        )
+
     def move(self, doc, line, qty, cost, damaged=False):
         item = self.items.get(line.get("itemId"))
         wh = line.get("warehouseId") or doc.get("warehouseId") or self.default_warehouse
@@ -143,11 +163,7 @@ class Posting:
             raise ValueError("Select an item, warehouse and nonzero quantity.")
         key = (item["id"], wh, damaged)
         if key not in self.lots:
-            last = self.conn.execute(
-                "SELECT lots FROM movement WHERE item=%s AND warehouse=%s AND damaged=%s ORDER BY id DESC LIMIT 1",
-                key,
-            ).fetchone()
-            self.lots[key] = last["lots"] if last else []
+            self.lots[key] = self.prior_lots(key)
         lots = self.lots[key]
         available = sum(r[0] for r in lots)
         if qty < 0 and not doc.get("allowNegative") and -qty > available:
@@ -176,14 +192,17 @@ class Posting:
             lots.append([remaining if qty > 0 else -remaining, tail])
             value += tail
         lots[:] = [r for r in lots if r[0]]
-        self.conn.execute(
-            "INSERT INTO movement(document_id,item,warehouse,damaged,day,quantity,value,lots) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
-            (doc.get("id"), *key, doc.get("date"), qty, value, js(lots)),
-        )
+        self.record_movement(doc, key, qty, value)
         doc["movements"].append(
             {"itemId": item["id"], "warehouseId": wh, "damaged": damaged, "quantity": qty, "value": value}
         )
         return value
+
+    def opening_item(self, doc, line):
+        qty = rounded(number(line.get("quantity")))
+        if qty <= 0:
+            raise ValueError("Enter an opening quantity.")
+        return self.move(doc, line, qty, rounded(qty * number(line.get("rate"))))
 
     def journal(self, doc, entries, details):
         totals = defaultdict(lambda: [ZERO, ZERO])
@@ -229,48 +248,63 @@ class Posting:
         if self.accounts.get(key, {}).get("accountType") not in ("Cash", "Bank"):
             raise ValueError("Select a cash or bank account.")
 
+    def referenced_invoice(self, doc):
+        row = self.conn.execute(
+            "SELECT posted FROM document WHERE lower(number)=lower(%s) AND status='posted' AND (day,sequence)<(%s,%s)",
+            (doc["reference"], doc["date"], doc["order"]),
+        ).fetchone()
+        return row["posted"] if row else None
+
     def trade(self, doc, p):
         kind = doc["kind"]
         totals = trade_totals(doc, p)
         total, tax = totals["total"], totals["tax"]
         paid = rounded(number(doc.get("paid")), p)
-        party = doc.get("partyId") or "@walk-in"
+        damaged = kind.startswith("breakage")
+        if damaged and paid:
+            raise ValueError("Set the payment to zero for a breakage document.")
+        if paid > total:
+            if kind.endswith("-return"):
+                raise ValueError("The refund amount exceeds the return total. Adjust the refund before saving.")
+            raise ValueError("The payment amount exceeds the invoice total. Adjust the payment before saving.")
+        party = invoice_party(doc)
         group = self.accounts.get(party, {}).get("accountType")
         if kind.startswith("purchase") and group != "Supplier":
             raise ValueError("Select a supplier.")
-        if (kind == "sale" or (kind in ("counter", "sale-return") and total > paid)) and group != "Customer":
+        if (kind == "sale" or (kind in WALK_IN_KINDS and total > paid)) and group != "Customer":
             raise ValueError("Select a customer.")
-        damaged = kind.startswith("breakage")
-        if paid > total or (damaged and paid):
-            raise ValueError("Invalid paid amount.")
         if paid:
             self.cash(doc.get("cashId"))
         ref = None
-        if kind in ("sale-return", "purchase-return") and doc.get("reference"):
-            ref = self.conn.execute(
-                "SELECT posted FROM document WHERE lower(number)=lower(%s) AND status='posted' AND (day,sequence)<(%s,%s)",
-                (doc["reference"], doc["date"], doc["order"]),
-            ).fetchone()
-            ref = ref["posted"] if ref else {}
-            if doc.get("referenceInvoiceId") and (
-                ref.get("id") != doc["referenceInvoiceId"] or ref.get("partyId") != party
-            ):
-                raise ValueError("The linked invoice must remain posted for the same party.")
+        linked_id = doc.get("referenceInvoiceId") if kind in RETURN_INVOICE_KINDS else None
+        if kind in RETURN_INVOICE_KINDS and doc.get("reference"):
+            ref = self.referenced_invoice(doc)
+        if linked_id and (
+            not ref
+            or ref["id"] != linked_id
+            or ref["kind"] not in RETURN_INVOICE_KINDS[kind]
+            or invoice_party(ref) != party
+        ):
+            raise ValueError("The linked invoice must remain posted for the same party.")
+        use_reference_cost = ref and (
+            ref.get("partyId") == party or (linked_id and invoice_party(ref) == party)
+        )
         returned = defaultdict(lambda: ZERO)
-        if doc.get("referenceInvoiceId") and kind.endswith("return"):
+        if linked_id:
             for r in self.conn.execute(
                 """SELECT l.details FROM document d JOIN document_line l ON d.id=l.document_id
                WHERE d.source->>'referenceInvoiceId'=%s AND d.status='posted' AND (d.day,d.sequence)<(%s,%s)""",
-                (doc["referenceInvoiceId"], doc["date"], doc["order"]),
+                (linked_id, doc["date"], doc["order"]),
             ):
-                returned[r["details"]["itemId"]] += number(r["details"]["quantity"])
+                line = r["details"]
+                returned[line["itemId"]] += rounded(number(line["quantity"]))
         stock = ZERO
         for line in totals["lines"]:
             qty = line["quantity"]
             key = line["itemId"]
             if key not in self.items:
                 raise ValueError("Unknown item.")
-            if doc.get("referenceInvoiceId") and kind.endswith("return"):
+            if linked_id:
                 returned[key] += qty
                 if returned[key] > sum(
                     number(l["quantity"]) for l in ref.get("lines", []) if l["itemId"] == key
@@ -279,8 +313,8 @@ class Posting:
             cost = line["netAfterDiscount"]
             if kind == "sale-return":
                 moves = (
-                    [m for m in (ref or {}).get("movements", []) if m["itemId"] == key and m["quantity"] < 0]
-                    if (ref or {}).get("partyId") == party
+                    [m for m in ref.get("movements", []) if m["itemId"] == key and m["quantity"] < 0]
+                    if use_reference_cost
                     else []
                 )
                 cost = rounded(
@@ -362,10 +396,7 @@ class Posting:
                 )
                 amount = rounded(number(r.get("amount")), p)
                 if kind == "opening" and str(r.get("openingKind")).lower() == "inventory":
-                    qty = rounded(number(r.get("quantity")))
-                    if qty <= 0:
-                        raise ValueError("Enter an opening quantity.")
-                    amount = self.move(doc, r, qty, rounded(qty * number(r.get("rate"))))
+                    amount = self.opening_item(doc, r)
                     rows = [("@inventory", amount), ("@opening", -amount)]
                 elif amount <= 0:
                     raise ValueError("Enter an amount greater than zero.")
@@ -434,15 +465,16 @@ class Posting:
             or doc.get("toId")
             or doc.get("cashId")
         )
-        label = self.accounts.get(aid, {}) if kind != "counter" or doc.get("partyId") else {}
+        walk_in = kind in WALK_IN_KINDS and invoice_party(doc) == WALK_IN_ACCOUNT
+        label = {} if walk_in else self.accounts.get(aid, {})
         doc.update(
             party=label.get("name")
             or (
                 "Walk-in Customer"
-                if kind == "counter"
+                if walk_in
                 else self.items.get(doc.get("itemId"), {}).get("name", "—")
             ),
-            partyUr=label.get("urdu") or ("کاؤنٹر خریدار" if kind == "counter" else ""),
+            partyUr=label.get("urdu") or ("کاؤنٹر خریدار" if walk_in or kind == "counter" else ""),
         )
         if "voucherLines" in doc:
             doc.update(
@@ -463,6 +495,71 @@ class Posting:
                 )
         doc["entries"] = self.journal(doc, entries, details)
         return doc
+
+
+class OpeningPreview(Posting):
+    def __init__(self, conn, settings, cutoff):
+        super().__init__(conn, settings)
+        self.cutoff = cutoff
+        self.replayed = {}
+
+    def prior_lots(self, key):
+        row = self.conn.execute(
+            """SELECT m.lots FROM movement m LEFT JOIN document d ON d.id=m.document_id
+             WHERE m.item=%s AND m.warehouse=%s AND m.damaged=%s
+               AND (m.document_id IS NULL OR (d.day,d.sequence)<(%s,%s))
+             ORDER BY m.id DESC LIMIT 1""",
+            (*key, *self.cutoff),
+        ).fetchone()
+        return row["lots"] if row else []
+
+    def record_movement(self, doc, key, quantity, value):
+        # The layers and recorded document movements already live in memory.
+        return
+
+    def referenced_invoice(self, doc):
+        invoice = super().referenced_invoice(doc)
+        return self.replayed.get(invoice["id"], invoice) if invoice else None
+
+    def replay_before(self, position):
+        for row in self.conn.execute(
+            """SELECT original FROM source_document
+             WHERE (day,sequence)>(%s,%s) AND (day,sequence)<(%s,%s)
+               AND status='posted' AND (kind='opening' OR NOT kind=ANY(%s))
+             ORDER BY day,sequence""",
+            (*self.cutoff, *position, list(FINANCIAL)),
+        ):
+            doc = dict(row["original"], movements=[])
+            if doc["kind"] == "opening":
+                for line in doc.get("voucherLines", [doc]):
+                    if str(line.get("openingKind")).lower() == "inventory":
+                        self.opening_item(doc, line)
+            else:
+                self.trade(doc, int(doc.get("precision", self.settings["decimalPrecision"])))
+                self.replayed[doc["id"]] = doc
+
+
+def preview_opening(conn, settings, draft):
+    """Value the inventory lines at the voucher's position without writing movements."""
+    day = date.fromisoformat(valid_date(draft["date"]))
+    rid = draft.get("id")
+    if rid:
+        old = conn.execute(
+            "SELECT day,sequence FROM document WHERE id=%s AND kind='opening' AND status='posted'", (rid,)
+        ).fetchone()
+        if not old:
+            raise ValueError("The opening voucher is no longer available.")
+        old_position = old["day"], old["sequence"]
+        position = day, old["sequence"]
+    else:
+        order = conn.execute("SELECT coalesce(max(sequence),0)+1 AS n FROM document").fetchone()["n"]
+        position = old_position = day, order
+    preview = OpeningPreview(conn, settings, min(position, old_position))
+    if position > old_position:
+        # Moving a saved voucher forward removes its effects from intermediate documents.
+        preview.replay_before(position)
+    doc = {"movements": []}
+    return sum((preview.opening_item(doc, line) for line in draft["lines"]), ZERO)
 
 
 def write_source(conn, doc):

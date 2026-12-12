@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import sys
 from datetime import UTC
 from decimal import Decimal
 from pathlib import Path
@@ -51,11 +52,25 @@ def config_dir():
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "fm-solutions"
 
 
-def connect():
+def connection_string():
+    if os.name == "nt" and getattr(sys, "frozen", False):
+        from .windows_setup import installation_dir
+
+        try:
+            return (installation_dir() / "connection" / "database.dsn").read_text(encoding="utf-8").strip()
+        except FileNotFoundError as error:
+            raise ValueError("FM Solutions database setup is incomplete. Close this window and run FM Solutions Setup again.") from error
     path = config_dir() / "database.dsn"
-    dsn = os.environ.get("FM_SOLUTIONS_DATABASE_URL") or (
+    return os.environ.get("FM_SOLUTIONS_DATABASE_URL") or (
         path.read_text().strip() if path.exists() else "dbname=fm_solutions"
     )
+
+
+def connect():
+    return open_database(connection_string())
+
+
+def open_database(dsn):
     conn = psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5)
     set_json_loads(lambda raw: json.loads(raw, parse_float=Decimal), context=conn)
     return conn
@@ -122,7 +137,7 @@ def initialize(conn):
     applied = {r["version"] for r in conn.execute("SELECT version FROM fm_solutions_migration")}
     for path in migrations():
         if path.stem not in applied:
-            conn.execute(path.read_text(), prepare=False)
+            conn.execute(path.read_text(encoding="utf-8"), prepare=False)
             conn.execute("INSERT INTO fm_solutions_migration VALUES (%s)", (path.stem,))
 
 

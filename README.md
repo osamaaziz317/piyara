@@ -4,6 +4,8 @@ Desktop application for wholesale management and accounting, developed for FM So
 
 ## Install and run
 
+For the private offline Windows installer, see the [release build and recovery instructions](installer/README.md).
+
 FM Solutions stores its books, users, sessions and preferences in a dedicated PostgreSQL database. The Python launcher serves the interface on loopback and opens Edge or Chrome. Install Python 3.12, PostgreSQL 18 (including the supplied `pg_trgm` extension), and Edge or Chrome on the workstation.
 
 **Linux**
@@ -68,7 +70,7 @@ Supply the source connection's host, port and role for these commands. Restore a
 
 Open **Reports → Financial reports** or **Inventory reports** and select a report. Apply its filters, check the bilingual preview, then choose **Print / PDF** or press F7. Select a printer or **Save as PDF** in the print dialog. In **Voucher printing**, use the **Voucher** filter to print a single voucher. Set staff print access in **Setup → Users & permissions → Reports**.
 
-Use Tab and Shift+Tab to move between controls. Use Enter to advance or choose, Esc to close a dialog or working section, F2 or Ctrl+F to search, F3 to add, F4 to edit, F5 to refresh, F6 or Ctrl+S to save, F7 to print, and F8 to delete or cancel where your role permits. Ctrl+K opens workspace search. Ctrl+Page Up and Ctrl+Page Down switch open working sections. The **Window** menu can also switch sections and close them together.
+Use Tab and Shift+Tab to move between controls. Use Enter to advance or choose, Esc to close a dialog or working section, F2 or Ctrl+F to search, F3 to add, F4 to edit, F5 to refresh, F6 or Ctrl+S to save, F7 to print, and F8 to delete or cancel where your role permits. Ctrl+K opens workspace search. The workspace shows one section at a time. Save changes before switching sections or closing the current section from the **Window** menu.
 
 ## Application architecture
 

@@ -4,6 +4,7 @@ import {
   makePage, optionList, printRecord, recordHistory, textInput, urdu
 } from "./entry-ui.js";
 import { formatGroupedNumber, negativeMoney, parseGroupedNumber } from "./ui.js";
+import { paginateView } from "./pagination.js";
 
 export const masterGroups = [
   {
@@ -53,7 +54,7 @@ function defaultPartyGroupId(ui, accountType) {
 function controlsFor(ui, kind, record = {}) {
   const def = masterDefinitions[kind];
   const settings = ui.demo.settings();
-  const step = Math.pow(10, -Number(settings.decimalPrecision ?? 2));
+  const step = 1 / (10 ** Number(settings.decimalPrecision ?? 2));
   const input = (label, name, options = {}) => ({
     name, label, ...options,
     html: textInput(name, options.moneyInput ? formatGroupedNumber(record[name] ?? options.value) : record[name] ?? options.value, ui,
@@ -190,7 +191,7 @@ function salesmanPaymentMarkup(ui, record, linkVouchers = false) {
   const { rows, totalPaid } = ui.demo.salesmanPayments(record.id);
   const columns = [["Date", "تاریخ"], ["Voucher no.", "واؤچر نمبر"], ["Paid from", "ادائیگی کا کھاتہ"],
     ["Method", "طریقہ"], ["Reference / Narration", "حوالہ / تفصیل"], ["Amount paid", "ادا شدہ رقم"]];
-  const rowsMarkup = rows.map(row => `<tr>
+  const rowsMarkup = rows.map(row => `<tr data-record-row>
     <td>${ui.escape(ui.date(row.date))}</td>
     <td>${linkVouchers ? `<button type="button" class="sp-text-link entry-ref" data-action="payment-voucher" data-document-id="${ui.escape(row.id)}">${ui.escape(row.number)}</button>`
       : `<span class="entry-ref">${ui.escape(row.number)}</span>`}</td>
@@ -337,10 +338,14 @@ export function renderMaster(kind, ui) {
           ${allowed("delete") ? button(ui, "remove", "Delete", "trash", "ghost", "F8") : ""}
           <div>
             ${salesman && record.active && ui.demo.can("financial", "add") ? button(ui, "new-payment", "Record payment", "wallet", "primary") : ""}
-            ${allowed("print") ? button(ui, "print", "Print", "printer", "secondary", "F7") : ""}
+            ${allowed("print") ? button(ui, "print", "Print", "printer", "print", "F7") : ""}
             ${allowed("edit") ? button(ui, "edit", "Edit record", "edit", "primary", "F4") : ""}
           </div>
         </div>`;
+      const payments = content.querySelector(".entry-salesman-payments .table-wrap");
+      if (payments) paginateView(payments, {
+        label: "Salesman payment history", selector: "[data-record-row]",
+      });
     } else {
       const defaultAccountType = kind === "parties" ? (record?.accountType || "Customer") : undefined;
       const recordCode = record?.code || ui.demo.nextCode(kind, defaultAccountType);
@@ -386,7 +391,10 @@ export function renderMaster(kind, ui) {
     async function save() {
       const name = content.elements.namedItem("name");
       name.value = name.value.trim();
-      if (!view) validateDuplicates();
+      if (!view) {
+        validateDuplicates();
+        trackDraft();
+      }
       if (!content.reportValidity()) return;
       const values = Object.fromEntries(new FormData(content));
       values.code = values.code.trim();
@@ -417,6 +425,7 @@ export function renderMaster(kind, ui) {
       name, content.elements.namedItem(name)?.matches?.("[data-money-input]") ? parseGroupedNumber(value) : value
     ]));
     const original = view ? null : values();
+    const trackDraft = () => ui.setDirty?.(original !== values());
     async function closeEditor() {
       if (!view && original !== values()) {
         const confirmed = await ui.confirm("Discard the changes to this master record?", {
@@ -461,12 +470,12 @@ export function renderMaster(kind, ui) {
             codeField.value = suggestedCode;
             validateDuplicates();
           }
-          ui.setDirty?.(original !== values());
         }
+        trackDraft();
       });
       content.addEventListener("input", event => {
         if (event.target === nameField || event.target === urduField || event.target === codeField) validateDuplicates();
-        ui.setDirty?.(original !== values());
+        trackDraft();
       });
       modal.dialog.addEventListener("cancel", event => {
         event.preventDefault();

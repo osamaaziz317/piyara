@@ -1,0 +1,413 @@
+"""Provision and maintain the dedicated Windows PostgreSQL installation."""
+
+import argparse
+import ctypes
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import uuid
+from ctypes import wintypes
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+
+from .db import WORKSPACE_ID, check_schema, initialize, migrations, open_database
+from .installer_data import dump, file_digest, restore, validate_seed
+
+SERVICE = "FMSolutionsPostgreSQL18"
+DATABASE = "fm_solutions"
+APP_ROLE = "fm_solutions_shop"
+ADMIN_ROLE = "fm_solutions_setup"
+ROOT_DACL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;FRFX;;;AU)"
+
+
+def installation_dir():
+    path = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, 0x23, None, 0, path):
+        raise OSError("Windows ProgramData could not be located.")
+    return Path(path.value) / "FM Solutions"
+
+
+def describe_security(descriptor):
+    description = ctypes.c_wchar_p()
+    if not ctypes.windll.advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, 1, 5, ctypes.byref(description), None):
+        raise ctypes.WinError()
+    try:
+        return description.value
+    finally:
+        ctypes.windll.kernel32.LocalFree(description)
+
+
+def secure_root(path):
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [("length", wintypes.DWORD), ("descriptor", ctypes.c_void_p), ("inherit", wintypes.BOOL)]
+
+    api = ctypes.windll.advapi32
+    kernel = ctypes.windll.kernel32
+    descriptor = ctypes.c_void_p()
+    if not api.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            "O:BAG:BA" + ROOT_DACL, 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError()
+    try:
+        expected_dacl = describe_security(descriptor).partition("D:")[2]
+        attrs = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+        if not kernel.CreateDirectoryW(str(path), ctypes.byref(attrs)) and kernel.GetLastError() != 183:
+            raise ctypes.WinError()
+    finally:
+        kernel.LocalFree(descriptor)
+
+    if path.stat(follow_symlinks=False).st_file_attributes & 0x400:
+        raise ValueError("The FM Solutions data directory is a Windows reparse point.")
+    size = wintypes.DWORD()
+    api.GetFileSecurityW(str(path), 5, None, 0, ctypes.byref(size))
+    if not size.value:
+        raise ctypes.WinError()
+    current = ctypes.create_string_buffer(size.value)
+    if not api.GetFileSecurityW(str(path), 5, current, size, ctypes.byref(size)):
+        raise ctypes.WinError()
+    owner, _, dacl = describe_security(current).partition("D:")
+    if (owner not in ("O:BA", "O:SY") or not dacl.startswith("P")
+            or set(re.findall(r"\([^()]+\)", dacl)) != set(re.findall(r"\([^()]+\)", expected_dacl))):
+        raise ValueError("The FM Solutions data directory permissions could not be verified.")
+
+
+def interactive_user_sid():
+    kernel = ctypes.windll.kernel32
+    wts = ctypes.windll.wtsapi32
+    api = ctypes.windll.advapi32
+    session = wintypes.DWORD()
+    if not kernel.ProcessIdToSessionId(os.getpid(), ctypes.byref(session)):
+        raise ctypes.WinError()
+
+    def session_text(field):
+        out = ctypes.c_wchar_p()
+        size = wintypes.DWORD()
+        if not wts.WTSQuerySessionInformationW(None, session, field, ctypes.byref(out), ctypes.byref(size)):
+            raise ctypes.WinError()
+        try:
+            return out.value or ""
+        finally:
+            wts.WTSFreeMemory(out)
+
+    user = session_text(5)
+    if not user:
+        raise ValueError("Start Setup from the shop user's Windows desktop.")
+    domain = session_text(7)
+    account = domain + "\\" + user if domain else user
+    sid_size, domain_size, use = wintypes.DWORD(), wintypes.DWORD(), wintypes.DWORD()
+    api.LookupAccountNameW(None, account, None, ctypes.byref(sid_size), None, ctypes.byref(domain_size), ctypes.byref(use))
+    if not sid_size.value:
+        raise ctypes.WinError()
+    sid = ctypes.create_string_buffer(sid_size.value)
+    domain_buffer = ctypes.create_unicode_buffer(domain_size.value)
+    if not api.LookupAccountNameW(None, account, sid, ctypes.byref(sid_size), domain_buffer,
+                                  ctypes.byref(domain_size), ctypes.byref(use)):
+        raise ctypes.WinError()
+    result = ctypes.c_wchar_p()
+    if not api.ConvertSidToStringSidW(sid, ctypes.byref(result)):
+        raise ctypes.WinError()
+    try:
+        return result.value
+    finally:
+        kernel.LocalFree(result)
+
+
+def write_file(path, content):
+    with NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as out:
+        temporary = Path(out.name)
+        try:
+            out.write(content)
+            out.flush()
+            os.fsync(out.fileno())
+        except BaseException:
+            out.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def system_exe(name):
+    path = ctypes.create_unicode_buffer(260)
+    if not ctypes.windll.kernel32.GetSystemDirectoryW(path, len(path)):
+        raise ctypes.WinError()
+    return Path(path.value) / name
+
+
+def command(program, *parts, allowed=(0,), **options):
+    result = subprocess.run([str(program), *map(str, parts)], check=False, timeout=150, **options)
+    if result.stdout:
+        sys.stdout.buffer.write(result.stdout)
+        sys.stdout.flush()
+    if result.returncode not in allowed:
+        code = result.returncode & 0xFFFFFFFF
+        detail = f"{result.returncode} (0x{code:08X})" if code >= 0x80000000 else str(result.returncode)
+        raise RuntimeError(f"{Path(program).name} returned error {detail}.")
+
+
+def service_status():
+    api = ctypes.WinDLL("advapi32", use_last_error=True)
+    api.OpenSCManagerW.restype = wintypes.HANDLE
+    api.OpenServiceW.restype = wintypes.HANDLE
+    api.OpenServiceW.argtypes = (wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD)
+    api.QueryServiceStatus.argtypes = (wintypes.HANDLE, ctypes.c_void_p)
+    api.CloseServiceHandle.argtypes = (wintypes.HANDLE,)
+    manager = api.OpenSCManagerW(None, None, 1)
+    if not manager:
+        raise ctypes.WinError(ctypes.get_last_error())
+    service = api.OpenServiceW(manager, SERVICE, 4)
+    try:
+        if not service:
+            raise ctypes.WinError(ctypes.get_last_error())
+        status = (wintypes.DWORD * 7)()
+        if not api.QueryServiceStatus(service, ctypes.byref(status)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return status[1]
+    finally:
+        if service:
+            api.CloseServiceHandle(service)
+        api.CloseServiceHandle(manager)
+
+
+class Installation:
+    def __init__(self, app_path):
+        self.app_path = app_path
+        self.root = installation_dir()
+        secure_root(self.root)
+        self.bin = app_path / "postgres" / "bin"
+        self.data = self.root / "PostgreSQL"
+        self.state_file = self.root / "installation.json"
+        self.state = json.loads(self.state_file.read_text(encoding="utf-8")) if self.state_file.is_file() else None
+        self.sc = system_exe("sc.exe")
+        self.icacls = system_exe("icacls.exe")
+        self.image = subprocess.list2cmdline(
+            [str(self.bin / "pg_ctl.exe"), "runservice", "-N", SERVICE, "-D", str(self.data), "-w"]
+        )
+
+    def save_state(self):
+        write_file(self.state_file, json.dumps(self.state))
+
+    def service_exists(self):
+        import winreg
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{SERVICE}") as key:
+                image = winreg.QueryValueEx(key, "ImagePath")[0]
+                account = winreg.QueryValueEx(key, "ObjectName")[0]
+        except FileNotFoundError:
+            return False
+        if not self.state or image.casefold() != self.image.casefold() or account.casefold() != "nt authority\\localservice":
+            raise ValueError("Windows has a conflicting FM Solutions service. Check the existing installation.")
+        return True
+
+    def stop(self):
+        if self.service_exists():
+            command(self.sc, "stop", SERVICE, allowed=(0, 1062))
+            for _ in range(90):
+                if service_status() == 1:
+                    return
+                time.sleep(1)
+            raise TimeoutError("The FM Solutions database service did not stop.")
+
+    def prepare(self):
+        if not self.state:
+            return
+        self.stop()
+        app = self.app_path / "app"
+        if self.state["ready"] and app.is_dir():
+            recovery = self.root / "recovery"
+            recovery.mkdir(exist_ok=True)
+            timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+            previous = recovery / timestamp
+            shutil.copytree(app, previous)
+            self.state["previous_app"] = str(previous)
+            self.save_state()
+
+    def connection(self, user, dbname):
+        return make_conninfo(host="127.0.0.1", port=self.state["port"], dbname=dbname, user=user,
+                             password=self.state["admin_password" if user == ADMIN_ROLE else "password"],
+                             sslmode="disable", connect_timeout=5)
+
+    def init_cluster(self):
+        if (self.data / "PG_VERSION").is_file():
+            if (self.data / "PG_VERSION").read_text().strip() != "18":
+                raise ValueError("The existing database needs a PostgreSQL major-version migration.")
+            return
+        if self.state["ready"] or self.data.exists():
+            raise ValueError("The existing database files could not be identified.")
+        staging = self.root / "postgres-initializing"
+        if staging.exists():
+            if staging.stat(follow_symlinks=False).st_file_attributes & 0x400:
+                raise ValueError("The staging directory is a Windows reparse point.")
+            shutil.rmtree(staging)
+        staging.mkdir()
+        # initdb uses a restricted token that cannot use the Administrators ACE.
+        identity = subprocess.check_output([str(system_exe("whoami.exe")), "/user", "/fo", "csv", "/nh"], timeout=15)
+        sid = re.search(rb"S-1-(?:\d+-)+\d+", identity)
+        if not sid:
+            raise ValueError("Windows could not identify the account running database setup.")
+        operator = "*" + sid.group().decode("ascii")
+        password = self.root / "init-password"
+        write_file(password, self.state["admin_password"] + "\n")
+        try:
+            command(self.icacls, staging, "/grant:r", f"{operator}:(OI)(CI)M", "/Q")
+            command(self.icacls, password, "/grant:r", f"{operator}:R", "/Q")
+            # Use a fixed Windows locale and command shell for bootstrap. The
+            # database itself uses PostgreSQL's Unicode-aware C.UTF-8 locale.
+            env = os.environ.copy()
+            env["COMSPEC"] = str(system_exe("cmd.exe"))
+            command(self.bin / "initdb.exe", "-D", staging, "--encoding=UTF8", "--locale=C",
+                    "--locale-provider=builtin", "--builtin-locale=C.UTF-8", "--auth=scram-sha-256",
+                    "-U", ADMIN_ROLE, "--pwfile", password, cwd=self.bin, env=env,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        finally:
+            password.unlink(missing_ok=True)
+        command(self.icacls, staging, "/setowner", "*S-1-5-32-544", "/T", "/Q")
+        command(self.icacls, staging, "/reset", "/T", "/Q")
+        with (staging / "postgresql.conf").open("a", encoding="ascii") as config:
+            config.write(f"\nlisten_addresses = '127.0.0.1'\nport = {self.state['port']}\n"
+                         f"fm_solutions.installation = '{self.state['id']}'\n")
+        staging.rename(self.data)
+
+    def start(self):
+        if not self.service_exists():
+            command(self.sc, "create", SERVICE, "binPath=", self.image, "start=", "auto",
+                    "obj=", r"NT AUTHORITY\LocalService", "DisplayName=", "FM Solutions PostgreSQL 18")
+        command(self.sc, "sidtype", SERVICE, "unrestricted")
+        command(self.icacls, self.data, "/grant:r", f"NT SERVICE\\{SERVICE}:(OI)(CI)M")
+        command(self.sc, "start", SERVICE, allowed=(0, 1056))
+        dsn = self.connection(ADMIN_ROLE, "postgres")
+        for _ in range(50):
+            try:
+                conn = open_database(dsn)
+            except psycopg.OperationalError:
+                if service_status() == 1:
+                    break
+                time.sleep(1)
+                continue
+            with conn:
+                settings = conn.execute("""
+                    SELECT current_setting('fm_solutions.installation', true) AS identity,
+                           current_setting('data_directory') AS location
+                """).fetchone()
+                if settings["identity"] != self.state["id"] or Path(settings["location"]).resolve() != self.data.resolve():
+                    raise ValueError("The running PostgreSQL instance does not match this installation.")
+            return dsn
+        raise TimeoutError("The local PostgreSQL service is unavailable. Check the Setup log.")
+
+    def create_database(self, admin_dsn):
+        with open_database(admin_dsn) as conn:
+            conn.autocommit = True
+            if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (APP_ROLE,)).fetchone():
+                verifier = conn.pgconn.encrypt_password(self.state["password"].encode(), APP_ROLE.encode(), b"scram-sha-256")
+                conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                    sql.Identifier(APP_ROLE), sql.Literal(verifier.decode())))
+            owner = conn.execute("SELECT pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname=%s",
+                                 (DATABASE,)).fetchone()
+            if owner is None:
+                conn.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(sql.Identifier(DATABASE), sql.Identifier(APP_ROLE)))
+            elif owner["owner"] != APP_ROLE:
+                raise ValueError("The existing database has an unexpected owner.")
+
+    def seed(self, dsn, directory):
+        seed = directory / "shop-starting-data.dump"
+        manifest = json.loads((seed.parent / "seed-manifest.json").read_text(encoding="utf-8"))
+        if file_digest(seed) != manifest["sha256"]:
+            raise ValueError("The packaged snapshot checksum does not match.")
+        with open_database(dsn) as conn:
+            tables = conn.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'").fetchall()
+        if not tables:
+            restore(self.bin, dsn, seed)
+        with open_database(dsn) as conn:
+            validate_seed(conn, manifest["baseline"])
+
+    def upgrade(self, dsn):
+        with open_database(dsn) as conn:
+            shops = conn.execute("SELECT id FROM business").fetchall()
+            if shops != [{"id": WORKSPACE_ID}]:
+                raise ValueError("The database does not contain the installed FM Solutions shop.")
+            installed = [row["version"] for row in conn.execute("SELECT version FROM fm_solutions_migration ORDER BY version")]
+            expected = [path.stem for path in migrations()]
+            if installed != expected[:len(installed)]:
+                raise ValueError("The database schema belongs to a newer or incompatible application.")
+            if installed == expected:
+                return
+            previous = self.state.get("previous_app")
+            if not previous or not Path(previous).is_dir():
+                raise ValueError("The previous app version is needed for upgrade recovery. Repair it first.")
+            dump(self.bin, dsn, Path(previous) / "pre-upgrade.dump")
+            initialize(conn)
+            check_schema(conn)
+
+    def provision(self, seed):
+        if not self.state:
+            if self.data.exists() or self.service_exists() or (self.root / "connection").exists():
+                raise ValueError("Existing database files require recovery before initialization.")
+            self.state = {"id": str(uuid.uuid4()), "port": free_port(), "password": secrets.token_urlsafe(36),
+                          "admin_password": secrets.token_urlsafe(36), "shop_sid": interactive_user_sid(), "ready": False}
+            self.save_state()
+        self.init_cluster()
+        admin = self.start()
+        dsn = self.connection(APP_ROLE, DATABASE)
+        if self.state["ready"]:
+            self.upgrade(dsn)
+        else:
+            self.create_database(admin)
+            self.seed(dsn, seed)
+            self.state["ready"] = True
+            self.save_state()
+        config = self.root / "connection"
+        config.mkdir(exist_ok=True)
+        command(self.icacls, config, "/grant:r", f"*{self.state['shop_sid']}:(OI)(CI)RX")
+        write_file(config / "database.dsn", dsn + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("install", "prepare", "uninstall"))
+    parser.add_argument("--app", type=Path, required=True)
+    parser.add_argument("--seed", type=Path)
+    args = parser.parse_args()
+    if args.action == "install" and args.seed is None:
+        parser.error("--seed is required for install")
+    if getattr(sys, "frozen", False):
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
+    for name in tuple(os.environ):
+        if name.upper().startswith("PG"):
+            os.environ.pop(name)
+    try:
+        installation = Installation(args.app.resolve())
+        if args.action == "install":
+            installation.provision(args.seed)
+        elif args.action == "prepare":
+            installation.prepare()
+        elif installation.service_exists():
+            installation.stop()
+            command(installation.sc, "delete", SERVICE)
+    except (OSError, ValueError, RuntimeError, psycopg.Error, subprocess.SubprocessError) as error:
+        print(f"FM Solutions setup: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

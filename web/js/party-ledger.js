@@ -1,5 +1,6 @@
 import { DOCUMENT_TYPES } from './demo-seed.js';
 import { printRecord } from './entry-ui.js';
+import { paginateView } from './pagination.js';
 import { negativeMoney, parseDateInput } from './ui.js';
 
 const route = 'accounting.ledger';
@@ -139,19 +140,23 @@ export function renderPartyLedger(ui) {
     .map(([collection, label]) => [label, ui.demo.list(collection)]);
   const showBalances = ui.demo.can('accounting', 'financial');
   const pageHeading = `<header class="page-header ledger-page-heading">
-    <h1>PARTY LEDGER <span class="urdu" lang="ur" dir="rtl">کھاتہ</span></h1>
+    <h1>${ui.sectionHeadingIcon}PARTY LEDGER <span class="urdu" lang="ur" dir="rtl">کھاتہ</span></h1>
   </header>`;
   const id = ui.params?.id;
   if (id && groups.some(([, choices]) => choices.some(row => row.id === id))) {
     const canPrint = ui.demo.can('accounting', 'print');
     page.innerHTML = `${pageHeading}<div class="ledger-actions no-print">
       <button class="btn btn-secondary" type="button" data-ledger-back>${ui.icon('arrow-left')} Accounts</button>
-      ${canPrint ? `<button class="btn btn-secondary" type="button" data-ledger-print>${ui.icon('printer')} Print</button>` : ''}
+      ${canPrint ? `<button class="btn btn-print" type="button" data-ledger-print>${ui.icon('printer')} Print</button>` : ''}
     </div><div class="party-ledger-preview"></div>`;
     const preview = page.querySelector('.party-ledger-preview');
+    const paginateLedger = paginateView(preview, { label: 'Party ledger', selector: '.party-ledger-sheet', pageSize: 1 });
     const data = ui.demo.ledger(id, ui.params?.from && ui.params?.to
       ? { from: ui.params.from, to: ui.params.to } : undefined);
-    const render = () => { preview.innerHTML = ledgerSheets(ui, data); };
+    const render = () => {
+      preview.innerHTML = ledgerSheets(ui, data);
+      paginateLedger();
+    };
     render();
     const fontLoading = document.fonts.status === 'loading';
     const fonts = document.fonts.ready.then(() => {
@@ -194,6 +199,9 @@ export function renderPartyLedger(ui) {
   const selectionForm = page.querySelector('[data-ledger-select]');
   const search = page.querySelector('[name="account-search"]');
   const accountResults = page.querySelector('[data-account-results]');
+  const paginateAccounts = paginateView(accountResults.closest('.ledger-account-results'), {
+    label: 'Ledger accounts', selector: 'tbody > tr:has([data-account-id])',
+  });
   const from = page.querySelector('[name="from"]');
   const to = page.querySelector('[name="to"]');
   let selectedAccountId = '';
@@ -238,6 +246,7 @@ export function renderPartyLedger(ui) {
         <td class="sp-number ledger-account-balance">${ui.escape(balanceText)}</td>
       </tr>`;
     }).join('') || '<tr><td class="sp-empty-row muted" colspan="3">No accounts match your search.</td></tr>';
+    paginateAccounts(true);
   };
   const selectAccount = accountId => {
     selectedAccountId = accountId;

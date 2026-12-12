@@ -1,7 +1,8 @@
 import {demo, refreshSession, MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH} from './demo.js';
+import {matchesDecimalStep} from './demo-accounting.js';
 import {date, money, today, escape, element, icon, mark, modal, confirm, toast, feedbackSound, formatDateInput, parseDateInput, formatGroupedNumber, parseGroupedNumber} from './ui.js';
 import {documentRoute, renderDashboard, typeLabel} from './dashboard.js';
-import {renderEntries} from './entries.js';
+import {entrySymbol, renderEntries} from './entries.js';
 import {renderSecondary} from './secondary.js';
 
 const dateInputSelector = 'input[type="date"], input[name="date"], input[name="from"], input[name="to"], input[data-date-filter], input[data-voucher-date-filter], input[placeholder="DD-MM-YYYY"], input[placeholder="dd-mm-yyyy"]';
@@ -30,7 +31,7 @@ function validateMoneyInput(input) {
     if (!Number.isFinite(value)) message = 'Enter a valid amount.';
     else if (min !== undefined && min !== '' && value < Number(min)) message = `Amount must be at least ${min}.`;
     else if (max !== undefined && max !== '' && value > Number(max)) message = `Amount must be no more than ${max}.`;
-    else if (step && step !== 'any' && Math.abs((value - Number(min || 0)) / Number(step) - Math.round((value - Number(min || 0)) / Number(step))) > 1e-8) {
+    else if (step && step !== 'any' && !matchesDecimalStep(raw, min || '0', step)) {
       message = `Amount must use increments of ${step}.`;
     }
   }
@@ -75,15 +76,18 @@ const groups = [
     ['breakage-receive', 'Breakage receive'], ['breakage-dispatch', 'Breakage dispatch']
   ]},
   {id: 'accounting', title: 'Accounting', symbol: 'book-open', children: [
-    ['ledger', 'Party ledger'], ['trial', 'Trial balance'], ['sub-trial', 'Sub trial balance'], ['profit', 'Profit & loss']
+    ['ledger', 'Party ledger', 'book'], ['trial', 'Trial balance', 'list'],
+    ['sub-trial', 'Sub trial balance', 'layers'], ['profit', 'Profit & loss', 'trending-up']
   ]},
   {id: 'lpd', title: 'Late Payments', symbol: 'clock'},
   {id: 'reports', title: 'Reports', symbol: 'chart-column', children: [
-    ['financial', 'Financial reports'], ['cash-statement', 'Cash statement'], ['inventory', 'Inventory reports']
+    ['financial', 'Financial reports', 'chart-column'], ['cash-statement', 'Cash statement', 'banknote'],
+    ['inventory', 'Inventory reports', 'package']
   ]},
   {id: 'setup', title: 'Setup', symbol: 'settings', system: true, children: [
-    ['profile', 'Business profile'], ['settings', 'Business preferences'], ['users', 'Users & permissions'],
-    ['security', 'Security & activity'], ['backups', 'Backup & restore']
+    ['profile', 'Business profile', 'building'], ['settings', 'Business preferences', 'sliders'],
+    ['users', 'Users & permissions', 'users'], ['security', 'Security & activity', 'shield'],
+    ['backups', 'Backup & restore', 'archive']
   ]},
   {id: 'help', title: 'Help', symbol: 'help-circle', system: true}
 ];
@@ -92,13 +96,12 @@ const categories = new Map(groups.map(group => [group.id, group]));
 const app = document.querySelector('#application');
 const version = '0.1.0';
 const desktop = window.fmDesktop || {};
-const opened = new Map();
 const expanded = new Set();
 const pkClock = new Intl.DateTimeFormat('en-PK', {
   timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
 });
 document.addEventListener('invalid', () => feedbackSound('error'), true);
-let current = '';
+let activeSection = null;
 let shell = null;
 let activePopup = null;
 let loginResizeFrame = 0;
@@ -110,6 +113,12 @@ function groupId(route) {
 function label(route) {
   const [group, child] = route.split('.');
   return categories.get(group)?.children?.find(([id]) => id === child)?.[1] ?? categories.get(group)?.title ?? route;
+}
+function routeIcon(route, size) {
+  const [group, child] = route.split('.');
+  const category = categories.get(group);
+  const childSymbol = category?.children?.find(([id]) => id === child)?.[2];
+  return icon(entrySymbol(group, child) ?? childSymbol ?? category?.symbol ?? 'file-text', size);
 }
 function sectionsAllowed(route) {
   const section = groupId(route);
@@ -153,8 +162,7 @@ function clearWorkspace() {
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
   shell = null;
   activePopup = null;
-  current = '';
-  opened.clear();
+  activeSection = null;
   expanded.clear();
   document.querySelector('#toasts').replaceChildren();
 }
@@ -269,10 +277,11 @@ function navigation() {
       const route = `${group.id}.${key}`;
       return `<button class="nav-link" type="button" data-nav="${route}">${escape(name)}</button>`;
     }).join('');
+    const disclosure = `data-toggle="${group.id}" aria-controls="nav-${group.id}" aria-expanded="${isExpanded}"`;
     return `<div class="nav-block">
       <div class="nav-row${links ? ' nav-root' : ''}" data-nav-row="${group.id}">
-        <button class="nav-link" type="button" data-nav="${group.id}"><span class="nav-icon">${icon(group.symbol, 17)}</span>${escape(group.title)}</button>
-        ${links ? `<button class="nav-toggle" type="button" data-toggle="${group.id}" aria-label="${escape(group.title)} sections" aria-controls="nav-${group.id}" aria-expanded="${isExpanded}">${icon('chevron-right', 14)}</button>` : ''}
+        <button class="nav-link" type="button" ${links ? disclosure : `data-nav="${group.id}"`}><span class="nav-icon">${icon(group.symbol, 17)}</span>${escape(group.title)}</button>
+        ${links ? `<button class="nav-toggle" type="button" ${disclosure} aria-label="${escape(group.title)} sections">${icon('chevron-right', 14)}</button>` : ''}
       </div>
       ${links ? `<div class="nav-children" id="nav-${group.id}" ${isExpanded ? '' : 'hidden'}>${links}</div>` : ''}
     </div>`;
@@ -305,7 +314,7 @@ function renderShell(initialRoute = 'dashboard') {
       <div class="topbar">
         <div class="top-left">
           <button class="btn btn-ghost btn-icon mobile-toggle" type="button" data-mobile aria-label="Main navigation" aria-expanded="false">${icon('menu',19)}</button>
-          <div class="top-breadcrumb"><span data-crumb>Workspace</span>${icon('chevron-right',13)}<strong data-route-title>Dashboard</strong></div>
+          <div class="top-breadcrumb"><span data-crumb>Workspace</span>${icon('chevron-right',13)}<strong data-route-title></strong></div>
         </div>
         <div class="top-right">
           <button class="btn global-search" data-search type="button" aria-label="Search workspace">${icon('search', 16)}<span>Search workspace</span><kbd>Ctrl K</kbd></button>
@@ -335,10 +344,10 @@ function renderShell(initialRoute = 'dashboard') {
       <div class="statusbar" aria-label="Workspace status">
         <span><i class="session-dot" aria-hidden="true"></i><span data-status-client></span></span>
         <span>${icon('calendar',13)} <span data-fy></span></span>
+        <span class="chip chip-amber" data-unsaved hidden>Unsaved changes</span>
         <span>${icon('clock',13)} <time data-clock></time> PKT</span>
         <span>${escape(desktop.ip || 'Local preview')} <b aria-hidden="true">·</b> v${version}</span>
       </div>
-      <div class="open-tabs" aria-label="Open sections" hidden></div>
       </header>
       <main id="workspace-content" aria-label="Workspace"></main>
     </div>`);
@@ -349,9 +358,7 @@ function renderShell(initialRoute = 'dashboard') {
     if ('toggle' in trigger.dataset) toggleGroup(trigger.dataset.toggle);
     else {
       const route = trigger.dataset.nav;
-      if (!route.includes('.') && categories.get(route)?.children) toggleGroup(route, true);
-      const section = rootDefaults[route] ?? route;
-      go(route, ['accounting.ledger', 'reports.cash-statement'].includes(section) ? {} : undefined);
+      go(route, ['accounting.ledger', 'reports.cash-statement'].includes(route) ? {} : undefined);
     }
   });
   shell.querySelector('.topbar').addEventListener('click', event => {
@@ -380,8 +387,7 @@ function renderShell(initialRoute = 'dashboard') {
     }
   });
   syncIdentity();
-  go('dashboard');
-  if (initialRoute !== 'dashboard') go(initialRoute);
+  go(initialRoute);
 }
 
 function syncIdentity() {
@@ -399,76 +405,70 @@ function syncIdentity() {
 }
 
 function toggleGroup(id, force) {
-  const button = shell.querySelector(`[data-toggle="${id}"]`);
-  if (!button) return;
+  const children = shell.querySelector(`#nav-${id}`);
+  if (!children) return;
   const next = force ?? !expanded.has(id);
   if (next) expanded.add(id);
   else expanded.delete(id);
-  button.setAttribute('aria-expanded', String(next));
-  shell.querySelector(`#nav-${id}`).hidden = !next;
+  children.hidden = !next;
+  shell.querySelectorAll(`[data-toggle="${id}"]`).forEach(button => {
+    button.setAttribute('aria-expanded', String(next));
+  });
 }
 
-function syncNavigation() {
-  const id = groupId(current);
-  shell.querySelector('[data-crumb]').textContent = current.includes('.') ? label(id) : 'Workspace';
-  shell.querySelector('[data-route-title]').textContent = label(current);
+function syncNavigation(route) {
+  const id = groupId(route);
+  shell.querySelector('[data-crumb]').textContent = route.includes('.') ? label(id) : 'Workspace';
+  shell.querySelector('[data-route-title]').innerHTML = `${routeIcon(route, 15)}<span>${escape(label(route))}</span>`;
   shell.querySelectorAll('[data-nav-row]').forEach(row => {
     row.classList.toggle('selected', row.dataset.navRow === id);
-    row.classList.toggle('current', row.dataset.navRow === current);
+    row.classList.toggle('current', row.dataset.navRow === route);
   });
   shell.querySelectorAll('[data-nav]').forEach(button => {
-    const isCurrent = button.dataset.nav === current;
-    button.classList.toggle('current', isCurrent && current.includes('.'));
+    const isCurrent = button.dataset.nav === route;
+    button.classList.toggle('current', isCurrent && route.includes('.'));
     if (isCurrent) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
   shell.classList.remove('menu-open');
   shell.querySelector('[data-mobile]').setAttribute('aria-expanded', 'false');
-
-  const tabbar = shell.querySelector('.open-tabs');
-  tabbar.hidden = opened.size < 2;
-  tabbar.replaceChildren(...[...opened.values()].map(tab => {
-    const active = tab.route === current;
-    const row = element('div', `work-tab${active ? ' active' : ''}`, `
-      <button type="button" ${active ? 'aria-current="page"' : ''}>${escape(label(tab.route))}${tab.dirty ? ' ·' : ''}</button>
-      ${tab.route === 'dashboard' ? '' : `<button type="button" aria-label="Close ${escape(label(tab.route))}">${icon('x',12)}</button>`}`);
-    row.firstElementChild.onclick = () => go(tab.route);
-    if (row.children.length > 1) row.lastElementChild.onclick = () => closeTab(tab.route);
-    return row;
-  }));
 }
 
-function createTab(route, params = {}) {
-  const tab = {route, params, actions: {}, node: null, dirty: false, scroll: 0, lastFocus: null};
+function updateUnsavedStatus() {
+  shell.querySelector('[data-unsaved]').hidden = !activeSection?.dirty;
+}
+
+function createSection(route, params = {}) {
+  const section = {route, params, actions: {}, node: null, dirty: false, lastFocus: null};
   const ui = {
     go, params, demo, toast, confirm, icon, escape, date, today, modal,
     money: formattedMoney,
-    refresh: () => refreshTab(tab),
-    setActions: actions => { tab.actions = actions; },
-    setDirty: dirty => { tab.dirty = Boolean(dirty); }
+    sectionHeadingIcon: `<span class="section-heading-icon">${routeIcon(route, 22)}</span>`,
+    refresh: () => refreshSection(section),
+    setActions: actions => { section.actions = actions; },
+    setDirty: dirty => {
+      section.dirty = Boolean(dirty);
+      if (activeSection === section) updateUnsavedStatus();
+    }
   };
   try {
-    if (route === 'dashboard') tab.node = renderDashboard(ui);
-    else if (['coding', 'financial', 'inventory'].includes(groupId(route))) tab.node = renderEntries(route, ui);
-    else tab.node = renderSecondary(route, ui);
-    if (!(tab.node instanceof HTMLElement)) throw new Error('This section could not be loaded.');
+    if (route === 'dashboard') section.node = renderDashboard(ui);
+    else if (['coding', 'financial', 'inventory'].includes(groupId(route))) section.node = renderEntries(route, ui);
+    else section.node = renderSecondary(route, ui);
+    if (!(section.node instanceof HTMLElement)) throw new Error('This section could not be loaded.');
   } catch (error) {
     console.error(error);
-    tab.node = element('section', 'page', `<div class="page-header"><h1>${escape(label(route))}</h1></div><div class="inline-error" role="alert">${escape(error.message)}</div>`);
+    section.node = element('section', 'page', `<div class="page-header"><h1>${ui.sectionHeadingIcon}${escape(label(route))}</h1></div><div class="inline-error" role="alert">${escape(error.message)}</div>`);
   }
-  tab.node.hidden = true;
-  tab.node.dataset.section = route;
-  tab.node.addEventListener('focusin', event => { tab.lastFocus = event.target; });
-  shell.querySelector('#workspace-content').append(tab.node);
-  opened.set(route, tab);
-  return tab;
+  section.node.dataset.section = route;
+  section.node.addEventListener('focusin', event => { section.lastFocus = event.target; });
+  return section;
 }
 
-async function mayDiscard(tabs) {
-  const changed = tabs.filter(tab => tab?.dirty);
-  if (!changed.length) return true;
-  const list = changed.map(tab => label(tab.route)).join(', ');
-  return confirm(`Discard unsaved changes in ${list}?`, {title: 'Unsaved changes', confirmLabel: 'Discard changes', danger: true});
+function canLeaveSection() {
+  if (!activeSection?.dirty) return true;
+  toast(`Save your changes in ${label(activeSection.route)} before leaving or refreshing the section.`, 'info');
+  return false;
 }
 
 async function go(request, params, reload = false) {
@@ -478,68 +478,46 @@ async function go(request, params, reload = false) {
     toast('Your role does not have access to this section.', 'error');
     return;
   }
-  const tab = opened.get(route);
-  const dashboardNeedsRefresh = current && route === 'dashboard' && route !== current;
-  const differentRecord = params && (params.fresh || JSON.stringify(params) !== JSON.stringify(tab?.params));
-  const replace = reload || dashboardNeedsRefresh || differentRecord;
-  if (tab?.dirty && replace && !(await mayDiscard([tab]))) return;
-  if (current && current !== route) {
-    const section = groupId(route);
-    if (groupId(current) !== section) {
-      for (const id of expanded) if (id !== section) toggleGroup(id, false);
+  const previous = activeSection;
+  const sameRoute = previous?.route === route;
+  const differentParams = params && (params.fresh || JSON.stringify(params) !== JSON.stringify(previous?.params));
+  if (!sameRoute || reload || differentParams) {
+    if (!canLeaveSection()) return;
+    const group = groupId(route);
+    if (previous && groupId(previous.route) !== group) {
+      for (const id of expanded) if (id !== group) toggleGroup(id, false);
     }
-    const previous = opened.get(current);
-    if (previous) {
-      previous.scroll = window.scrollY;
-      previous.node.hidden = true;
-    }
+    document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
+    activeSection = createSection(route, params ?? (sameRoute ? previous.params : undefined));
+    shell.querySelector('#workspace-content').replaceChildren(activeSection.node);
+    window.scrollTo(0, 0);
   }
-  if (replace) tab?.node.remove();
-  const next = tab && !replace ? tab : createTab(route, params ?? tab?.params);
-  next.node.hidden = false;
-  current = route;
   if (route.includes('.')) toggleGroup(groupId(route), true);
   document.title = `FM Solutions | ${label(route)}`;
   syncIdentity();
-  syncNavigation();
+  syncNavigation(route);
+  updateUnsavedStatus();
   syncNoticeDot();
-  if (opened.size > 1) window.scrollTo(0, next.scroll);
-  next.node.dispatchEvent(new Event('fm:show'));
-  if (!document.querySelector('dialog[open]') && !next.node.contains(document.activeElement)) {
-    const target = next.lastFocus instanceof HTMLElement && next.node.contains(next.lastFocus)
-      ? next.lastFocus : next.node.querySelector('h1');
+  const section = activeSection;
+  section.node.dispatchEvent(new Event('fm:show'));
+  if (!document.querySelector('dialog[open]') && !section.node.contains(document.activeElement)) {
+    const target = section.lastFocus instanceof HTMLElement && section.node.contains(section.lastFocus)
+      ? section.lastFocus : section.node.querySelector('h1');
     if (target?.tagName === 'H1') target.tabIndex = -1;
     target?.focus({preventScroll: true});
   }
 }
 
-async function refreshTab(tab) {
-  await go(tab.route, tab.params, true);
+function refreshSection(section) {
+  if (section && section === activeSection) return go(section.route, section.params, true);
 }
 
-async function closeTab(route) {
-  const tab = opened.get(route);
-  if (!tab || route === 'dashboard') return;
-  if (tab.dirty && !(await mayDiscard([tab]))) return;
-  tab.node.remove();
-  opened.delete(route);
-  if (route === current) await go('dashboard');
-  else syncNavigation();
-}
-
-async function closeAllTabs() {
-  const tabs = [...opened.values()].filter(tab => tab.route !== 'dashboard');
-  if (tabs.some(tab => tab.dirty) && !(await mayDiscard(tabs))) return;
-  tabs.forEach(tab => {
-    tab.node.remove();
-    opened.delete(tab.route);
-  });
-  await go('dashboard');
+function closeSection() {
+  if (activeSection && activeSection.route !== 'dashboard') return go('dashboard');
 }
 
 async function signOut() {
-  const tabs = [...opened.values()];
-  if (tabs.some(tab => tab.dirty) && !(await mayDiscard(tabs))) return;
+  if (!canLeaveSection()) return;
   await demo.signOut();
   renderLogin();
 }
@@ -637,8 +615,8 @@ function closePopup(restore = false) {
 
 const windowItems = [
   ['minimize', 'Minimize', 'minimize'], ['maximize', 'Maximize', 'maximize'], ['restore', 'Restore', 'panels'],
-  ['fullscreen', 'Full screen', 'maximize'], ['switch', 'Switch open sections', 'layers'],
-  ['close-section', 'Close section', 'x'], ['close-all', 'Close all open sections', 'archive'], ['close-window', 'Close window', 'log-out']
+  ['fullscreen', 'Full screen', 'maximize'],
+  ['close-section', 'Close section', 'x'], ['close-window', 'Close window', 'log-out']
 ];
 
 function togglePopup(button) {
@@ -664,20 +642,7 @@ function togglePopup(button) {
 }
 
 async function windowAction(action) {
-  if (action === 'close-section') return closeTab(current);
-  if (action === 'close-all') return closeAllTabs();
-  if (action === 'switch') {
-    const list = element('div', 'global-results');
-    for (const tab of opened.values()) {
-      const button = element('button', 'global-result', `${icon('panels',17)} <span>${escape(label(tab.route))}</span>${icon('chevron-right', 15)}`);
-      button.type = 'button';
-      if (tab.route === current) button.setAttribute('aria-current', 'page');
-      list.append(button);
-      button.onclick = () => { box.close(); go(tab.route); };
-    }
-    const box = modal({title: 'Open sections', content: list});
-    return;
-  }
+  if (action === 'close-section') return closeSection();
   if (action === 'fullscreen') {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
@@ -688,8 +653,7 @@ async function windowAction(action) {
     return;
   }
   if (action === 'close-window') {
-    if (!(await mayDiscard([...opened.values()]))) return;
-    opened.forEach(tab => { tab.dirty = false; });
+    if (!canLeaveSection()) return;
     await demo.signOut();
   }
   if (action === 'restore' && document.fullscreenElement) await document.exitFullscreen();
@@ -836,19 +800,13 @@ document.addEventListener('keydown', event => {
     openSearch();
     return;
   }
-  if (modifier && ['Tab', 'PageDown', 'PageUp'].includes(event.key)) {
-    event.preventDefault();
-    const tabs = [...opened.keys()];
-    const forward = event.key !== 'PageUp' && !event.shiftKey;
-    go(tabs[(tabs.indexOf(current) + tabs.length + (forward ? 1 : -1)) % tabs.length]);
-    return;
-  }
   const action = modifier
     ? {s: 'save', f: 'search'}[event.key.toLowerCase()]
     : {F2: 'search', F3: 'add', F4: 'edit', F5: 'refresh', F6: 'save', F7: 'print', F8: 'remove', Escape: 'escape'}[event.key];
   if (!action) return;
-  const tab = opened.get(current);
-  const run = tab?.actions[action] || {search: openSearch, refresh: () => refreshTab(tab), escape: () => closeTab(current)}[action];
+  const run = activeSection?.actions[action] || {
+    search: openSearch, refresh: () => refreshSection(activeSection), escape: closeSection
+  }[action];
   if (!run) return;
   event.preventDefault();
   if (!event.repeat) run();
@@ -860,10 +818,12 @@ for (const name of ['pointerdown', 'keydown']) {
   }, {passive: true});
 }
 window.addEventListener('beforeunload', event => {
-  if ([...opened.values()].some(tab => tab.dirty)) event.preventDefault();
+  if (!activeSection?.dirty) return;
+  event.preventDefault();
+  event.returnValue = '';
 });
 window.addEventListener('resize', () => {
-  opened.get(current)?.node.dispatchEvent(new Event('fm:show'));
+  activeSection?.node.dispatchEvent(new Event('fm:show'));
 });
 setInterval(() => {
   if (!shell) return;

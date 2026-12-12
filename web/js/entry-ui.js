@@ -1,3 +1,5 @@
+import {createPagination, EMPTY_PAGE_MESSAGE, paginationPageLimit} from "./pagination.js";
+
 const PAGE_SIZE = 15;
 const recordTimestamp = new Intl.DateTimeFormat("en-PK", {
   timeZone: "Asia/Karachi", dateStyle: "medium", timeStyle: "medium"
@@ -67,7 +69,7 @@ export function makePage(ui, { title, description, actions = "", section, nameUr
     <header class="page-header entry-heading">
       <div>
         <p class="eyebrow entry-eyebrow">${ui.escape(section)}</p>
-        <h1>${ui.escape(title)}${urdu(nameUrdu, ui)}</h1>
+        <h1>${ui.sectionHeadingIcon}${ui.escape(title)}${urdu(nameUrdu, ui)}</h1>
         <p>${ui.escape(description)}</p>
       </div>
       ${actions && `<div class="entry-heading-actions">${actions}</div>`}
@@ -133,23 +135,20 @@ export function listTable(ui, {
         <thead><tr>${columns.map(text => `<th scope="col">${ui.escape(text)}</th>`).join("")}</tr></thead>
         <tbody></tbody>
       </table>
-    </div>
-    <div class="entry-list-footer">
-      <span data-counter class="muted" aria-live="polite"></span>
-      <div class="entry-pagination">
-        <button type="button" class="btn btn-ghost" data-page="previous" aria-label="Previous page">${icon(ui, "chevron-left")}</button>
-        <button type="button" class="btn btn-ghost" data-page="next" aria-label="Next page">${icon(ui, "chevron-right")}</button>
-      </div>
     </div>`;
   const input = root.querySelector("input");
   const body = root.querySelector("tbody");
-  const previous = root.querySelector('[data-page="previous"]');
-  const next = root.querySelector('[data-page="next"]');
-  const count = root.querySelector("[data-counter]");
   input.value = initialQuery;
   let page = 0;
+  let renderedPage = 0;
+  let pages = 1;
   let selectedId = null;
   let visible = [];
+  const pagination = createPagination(title, requestedPage => {
+    page = requestedPage;
+    render();
+  });
+  root.append(pagination.root);
 
   function select(index) {
     const selected = visible[index];
@@ -168,14 +167,18 @@ export function listTable(ui, {
     const request = ++requestNumber;
     let remote;
     if (loadPage) {
-      previous.disabled = next.disabled = true;
+      pagination.update(renderedPage, pages, {loading: true, detail: "Loading records…"});
       try {
         remote = await loadPage(input.value, page, pageSize, root);
       } catch (error) {
         if (request === requestNumber) {
+          page = renderedPage = 0;
+          pages = 1;
+          selectedId = null;
           visible = [];
           body.replaceChildren();
-          count.textContent = error.message;
+          onSelect?.(null);
+          pagination.update(0, 1, {detail: error.message});
         }
         return;
       }
@@ -183,29 +186,29 @@ export function listTable(ui, {
     }
     const data = remote?.rows ?? rows().filter(record => match(input.value, record) && (!extraFilter || extraFilter(root, record)));
     const total = remote?.total ?? data.length;
-    const pages = Math.max(1, Math.ceil(total / pageSize));
-    page = Math.min(page, pages - 1);
+    pages = Math.ceil(total / pageSize);
+    renderedPage = page = Math.min(page, paginationPageLimit(pages) - 1);
     const offset = page * pageSize;
+    // The saved records API returns its last populated page for an offset beyond the results.
     visible = remote ? data : data.slice(offset, offset + pageSize);
+    if (offset >= total) visible = [];
     const selected = visible.find(item => value(item) === selectedId);
     selectedId = selected ? value(selected) : null;
     onSelect?.(selected || null);
+    const emptyPage = page > 0 ? EMPTY_PAGE_MESSAGE : empty;
     body.innerHTML = visible.length ? visible.map((record, index) => `
       <tr tabindex="0" data-row="${index}"${value(record) === selectedId ? ' class="is-selected"' : ""}>${row(record)}</tr>
-    `).join("") : `<tr><td class="entry-empty-cell" colspan="${columns.length}">${ui.escape(empty)}</td></tr>`;
-    count.textContent = total
+    `).join("") : `<tr><td class="entry-empty-cell" colspan="${columns.length}">${ui.escape(emptyPage)}</td></tr>`;
+    const detail = visible.length
       ? `Showing ${offset + 1}–${offset + visible.length} of ${total}`
-      : "0 records";
-    previous.disabled = page === 0;
-    next.disabled = page >= pages - 1;
+      : total ? "" : "0 records";
+    pagination.update(page, pages, {detail});
   }
 
   input.addEventListener("input", () => render(true));
   root.addEventListener("change", event => {
     if (event.target.matches("[data-table-filter]")) render(true);
   });
-  previous.addEventListener("click", () => { page -= 1; render(); });
-  next.addEventListener("click", () => { page += 1; render(); });
   body.addEventListener("click", event => {
     const result = event.target.closest("[data-row]");
     if (!result) return;
@@ -258,35 +261,37 @@ export function setupPicker(ui, {
       <input type="search" placeholder="${ui.escape(search || "Search by code, English or Urdu name")}" aria-label="${ui.escape(title)}" autocomplete="off" aria-controls="entry-picker-results" role="combobox" aria-autocomplete="list" aria-expanded="true" autofocus>
     </label>
     <div class="entry-picker-results" id="entry-picker-results" role="listbox" aria-label="${ui.escape(nameUrdu || title)}"></div>
-    <div class="entry-picker-footer"><span class="muted" data-count aria-live="polite"></span><span><kbd>↑</kbd> <kbd>↓</kbd> Move <kbd>Enter</kbd> Select</span></div>`;
+    <div class="entry-picker-footer"><span><kbd>↑</kbd> <kbd>↓</kbd> Move <kbd>Enter</kbd> Select</span></div>`;
   const searchInput = content.querySelector("input");
   const results = content.querySelector("[role=listbox]");
-  const tally = content.querySelector("[data-count]");
   let filtered = [];
   let active = 0;
+  const pagination = createPagination(title, page => {
+    active = page * PAGE_SIZE;
+    renderPage();
+  });
+  content.append(pagination.root);
   const modal = ui.modal({ title, content, wide: true });
 
   function mark(scroll = false) {
     const buttons = results.querySelectorAll("[data-index]");
-    for (const [index, element] of buttons.entries()) {
-      element.setAttribute("aria-selected", String(index === active));
+    for (const element of buttons) {
+      element.setAttribute("aria-selected", String(Number(element.dataset.index) === active));
     }
-    const selected = buttons[active];
+    const selected = buttons[active % PAGE_SIZE];
     if (selected) {
       searchInput.setAttribute("aria-activedescendant", selected.id);
       if (scroll) selected.scrollIntoView({ block: "nearest" });
     } else searchInput.removeAttribute("aria-activedescendant");
   }
 
-  function render(initial = false) {
-    const matches = items.filter(record => findMatch(searchInput.value, [
-      record.code, record.name, record.urdu, hint?.(record)
-    ]));
-    filtered = matches.slice(0, 75);
-    const currentIndex = initial ? filtered.findIndex(record => record.id === current) : -1;
-    active = Math.max(0, currentIndex);
-    results.innerHTML = filtered.length ? filtered.map((record, index) => `
-      <div role="option" id="entry-picker-option-${index}" data-index="${index}" aria-selected="false">
+  function renderPage(scroll = false) {
+    const page = Math.floor(active / PAGE_SIZE);
+    const start = page * PAGE_SIZE;
+    const visible = filtered.slice(start, start + PAGE_SIZE);
+    const emptyPage = page > 0 ? EMPTY_PAGE_MESSAGE : "No matching records.";
+    results.innerHTML = visible.length ? visible.map((record, index) => `
+      <div role="option" id="entry-picker-option-${start + index}" data-index="${start + index}" aria-selected="false">
         <div>
           <span class="entry-ref">${ui.escape(record.code)}</span>
           ${bilingual(record, ui)}
@@ -295,9 +300,20 @@ export function setupPicker(ui, {
           ${describe ? `<span>${ui.escape(describe(record))}</span>` : ""}
           ${meta ? `<span class="muted">${ui.escape(meta(record))}</span>` : ""}
         </div>
-      </div>`).join("") : '<p class="entry-picker-empty muted">No matching records.</p>';
-    tally.textContent = matches.length > filtered.length ? `Showing 75 of ${matches.length} matches` : `${matches.length} result${matches.length === 1 ? "" : "s"}`;
-    mark(initial);
+      </div>`).join("") : `<p class="entry-picker-empty muted">${emptyPage}</p>`;
+    results.scrollTop = 0;
+    const detail = visible.length ? `Showing ${start + 1}–${start + visible.length} of ${filtered.length}` : filtered.length ? "" : "0 records";
+    pagination.update(page, Math.ceil(filtered.length / PAGE_SIZE), {detail});
+    mark(scroll);
+  }
+
+  function render(initial = false) {
+    filtered = items.filter(record => findMatch(searchInput.value, [
+      record.code, record.name, record.urdu, hint?.(record)
+    ]));
+    const currentIndex = initial ? filtered.findIndex(record => record.id === current) : -1;
+    active = Math.max(0, currentIndex);
+    renderPage(initial);
   }
 
   function commit(index) {
@@ -318,14 +334,16 @@ export function setupPicker(ui, {
       searchInput.focus();
       searchInput.select();
     }
-    if (!["ArrowUp", "ArrowDown", "Enter"].includes(event.key)) return;
+    if (!["ArrowUp", "ArrowDown", "Enter"].includes(event.key) || event.target.closest(".pagination-bar")) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.key === "Enter") {
       commit(active);
-    } else if (filtered.length) {
+    } else if (filtered[active]) {
+      const page = Math.floor(active / PAGE_SIZE);
       active = Math.min(filtered.length - 1, Math.max(0, active + (event.key === "ArrowDown" ? 1 : -1)));
-      mark(true);
+      if (Math.floor(active / PAGE_SIZE) !== page) renderPage(true);
+      else mark(true);
     }
   });
   results.addEventListener("click", event => {

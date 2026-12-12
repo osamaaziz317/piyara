@@ -2,6 +2,7 @@ import { validateNewPassword } from './credentials.js';
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from './demo.js';
 import { emptyRow, options, secondaryPage } from './secondary-components.js';
 import { formatGroupedNumber, parseGroupedNumber } from './ui.js';
+import { paginateView } from './pagination.js';
 
 const numberingFields = [
   ['receipt', 'Cash receipt', 'CRV'], ['payment', 'Cash payment', 'CPV'],
@@ -39,7 +40,21 @@ function formPanel(title, contents, description = '') {
   return `<section class="card sp-panel"><div class="sp-panel-heading"><div><h2>${title}</h2>${description ? `<p>${description}</p>` : ''}</div></div><div class="sp-panel-body">${contents}</div></section>`;
 }
 
-function bindForm(form, ui, save, actions = {}) {
+function trackFormDraft(form, ui, draftState) {
+  const snapshot = () => JSON.stringify([
+    [...new FormData(form)].filter(([, value]) => typeof value === 'string').map(([name, value]) => [
+      name, form.elements.namedItem(name)?.matches?.('[data-money-input]') ? parseGroupedNumber(value) : value,
+    ]),
+    draftState?.(),
+  ]);
+  const original = snapshot();
+  const trackDraft = () => ui.setDirty?.(snapshot() !== original);
+  form.addEventListener('input', trackDraft);
+  form.addEventListener('change', trackDraft);
+  return trackDraft;
+}
+
+function bindForm(form, ui, save, actions = {}, draftState) {
   const openedAt = ui.demo.revision();
   const error = form.querySelector('.inline-error');
   form.addEventListener('submit', async event => {
@@ -66,8 +81,8 @@ function bindForm(form, ui, save, actions = {}) {
     }
   });
   if (actions !== null) {
-    form.addEventListener('input', () => ui.setDirty?.(true));
     ui.setActions({ refresh: ui.refresh, save: () => form.requestSubmit(), ...actions });
+    return trackFormDraft(form, ui, draftState);
   }
 }
 
@@ -80,7 +95,8 @@ function complete(ui, message) {
 function renderProfile(ui) {
   const page = secondaryPage(ui, 'Business profile', 'Set the details shown in the workspace and on your documents.');
   const profile = ui.demo.profile();
-  let logo = /^data:image\/(png|jpeg|webp);base64,/i.test(profile.logo ?? '') ? profile.logo : '';
+  const originalLogo = /^data:image\/(png|jpeg|webp);base64,/i.test(profile.logo ?? '') ? profile.logo : '';
+  let logo = originalLogo;
   page.insertAdjacentHTML('beforeend', `<form class="sp-stack sp-setup-form">
     ${formPanel('Business details', `<div class="form-grid sp-form-grid">
       ${textField(ui, 'name', 'Business name', profile.name, 'required maxlength="100" autocomplete="organization"')}
@@ -106,6 +122,7 @@ function renderProfile(ui) {
   const remove = form.querySelector('[data-remove-logo]');
   let logoRequest = 0;
   let logoRead = Promise.resolve();
+  let logoPending = false;
   const showLogo = () => {
     preview.innerHTML = logo ? `<img src="${ui.escape(logo)}" alt="Business logo">` : ui.icon('building', 28);
     remove.disabled = !logo;
@@ -114,24 +131,32 @@ function renderProfile(ui) {
   input.addEventListener('change', () => {
     const selected = input.files[0];
     const request = ++logoRequest;
-    if (!selected) return;
-    const valid = /^(image\/png|image\/jpeg|image\/webp)$/.test(selected.type) && selected.size <= 256 * 1024;
+    const valid = !selected || (/^(image\/png|image\/jpeg|image\/webp)$/.test(selected.type) && selected.size <= 256 * 1024);
     input.setCustomValidity(valid ? '' : 'Choose a PNG, JPG, or WebP image up to 256 KB.');
+    logoPending = Boolean(selected && valid);
+    trackDraft();
     if (!valid) {
       input.reportValidity();
       return;
     }
+    if (!selected) return;
     const reader = new FileReader();
     logoRead = new Promise(resolve => {
       reader.addEventListener('load', () => {
         if (request === logoRequest) {
           logo = String(reader.result);
+          logoPending = false;
           showLogo();
+          trackDraft();
         }
         resolve();
       });
       reader.addEventListener('error', () => {
-        if (request === logoRequest) ui.toast('The logo file could not be read.', 'error');
+        if (request === logoRequest) {
+          logoPending = false;
+          trackDraft();
+          ui.toast('The logo file could not be read.', 'error');
+        }
         resolve();
       });
       reader.readAsDataURL(selected);
@@ -142,17 +167,18 @@ function renderProfile(ui) {
     input.value = '';
     input.setCustomValidity('');
     logo = '';
-    ui.setDirty?.(true);
+    logoPending = false;
+    trackDraft();
     showLogo();
   });
-  bindForm(form, ui, async values => {
+  const trackDraft = bindForm(form, ui, async values => {
     const { logoFile, ...text } = Object.fromEntries(values);
     const [start, end] = text.financialYear.split(/[-–]/).map(Number);
     if (end !== start + 1) throw new Error('Enter two consecutive years, for example 2026–2027.');
     await logoRead;
     await ui.demo.saveProfile({ ...profile, ...text, financialYear: `${start}–${end}`, logo });
     complete(ui, 'Business profile saved.');
-  });
+  }, {}, () => logoPending || logo !== originalLogo);
   return page;
 }
 
@@ -241,7 +267,7 @@ function editUser(ui, user) {
     ${permissionMatrix(user?.permissions)}
     <p class="muted sp-admin-permission-note" hidden>Administrators can access all sections and operations.</p>
     ${saveBar(user ? 'Save user' : 'Create user')}`;
-  const { close } = ui.modal({ title: user ? 'Edit user' : 'Create user', content, wide: true });
+  const { dialog, close } = ui.modal({ title: user ? 'Edit user' : 'Create user', content, wide: true });
   const role = content.elements.role;
   const active = content.elements.active;
   const password = content.elements.password;
@@ -274,6 +300,8 @@ function editUser(ui, user) {
     close();
     complete(ui, user ? 'User updated.' : 'User created.');
   }, null);
+  trackFormDraft(content, ui);
+  dialog.addEventListener('close', () => ui.setDirty?.(false), { once: true });
   bindDialogSave(content);
   requestAnimationFrame(() => content.elements.name.focus());
 }
@@ -309,6 +337,14 @@ function renderUsers(ui) {
     </section>`);
   const search = page.querySelector('[name=user-search]');
   const body = page.querySelector('tbody');
+  const refreshUsers = paginateView(body.closest('.table-wrap'), {
+    label: 'Users', selector: '[data-user-id]',
+  });
+  const visibleUser = () => {
+    const rows = [...body.querySelectorAll('[data-user-id]')].filter(row => row.getClientRects().length);
+    const current = rows.find(row => row.dataset.userId === String(selected?.id)) ?? rows[0];
+    return users.find(user => String(user.id) === current?.dataset.userId);
+  };
   const isSelf = user => user.username === session?.username || user.id === session?.userId;
   const update = () => {
     const query = search.value.trim().toLowerCase();
@@ -321,6 +357,7 @@ function renderUsers(ui) {
       <td><div class="sp-row-actions"><button type="button" class="btn btn-ghost" data-user-action="${isOwner(user) ? 'view' : 'edit'}">${isOwner(user) ? 'View' : 'Edit'}</button>
         ${user.active && !isSelf(user) && !isOwner(user) ? '<button type="button" class="btn btn-ghost sp-warn-action" data-user-action="deactivate">Deactivate</button>' : ''}</div></td>
     </tr>`).join('') || emptyRow(5, 'No users match.');
+    refreshUsers(true);
   };
   const deactivate = async user => {
     if (!user || !user.active || isSelf(user) || isOwner(user) || deactivating) return;
@@ -350,7 +387,13 @@ function renderUsers(ui) {
     if (action === 'deactivate') deactivate(selected);
   });
   update();
-  ui.setActions({ refresh: ui.refresh, add, edit: () => { if (selected) openUser(selected); }, remove: () => deactivate(selected), search: () => search.focus() });
+  ui.setActions({
+    refresh: ui.refresh,
+    add,
+    edit: () => { const user = visibleUser(); if (user) openUser(user); },
+    remove: () => deactivate(visibleUser()),
+    search: () => search.focus(),
+  });
   return page;
 }
 
@@ -390,9 +433,9 @@ function renderSecurity(ui) {
     </form>
     <section class="card sp-panel sp-table-panel">
       <div class="sp-panel-heading"><div><h2>Login history</h2><p>Successful and failed sign-in attempts, in Pakistan time</p></div></div>
-      <div class="table-wrap"><table class="data-table">
+      <div class="table-wrap" data-login-history><table class="data-table">
         <thead><tr><th scope="col">Timestamp</th><th scope="col">Username</th><th scope="col">Status</th><th scope="col">Device</th></tr></thead>
-        <tbody>${logins.map(row => `<tr><td class="sp-nowrap">${activityTime(ui, row.time)}</td><td>${ui.escape(row.username)}</td><td>${ui.escape(row.status)}</td><td class="sp-device">${ui.escape(row.device || '—')}</td></tr>`).join('') || emptyRow(4, 'No sign-in attempts recorded.')}</tbody>
+        <tbody>${logins.map(row => `<tr data-record-row><td class="sp-nowrap">${activityTime(ui, row.time)}</td><td>${ui.escape(row.username)}</td><td>${ui.escape(row.status)}</td><td class="sp-device">${ui.escape(row.device || '—')}</td></tr>`).join('') || emptyRow(4, 'No sign-in attempts recorded.')}</tbody>
       </table></div>
     </section>
     <section class="card sp-panel sp-table-panel">
@@ -405,13 +448,20 @@ function renderSecurity(ui) {
     </section>`);
   const search = page.querySelector('[name=activity-search]');
   const body = page.querySelector('[data-activity]');
+  paginateView(page.querySelector('[data-login-history]'), {
+    label: 'Login history', selector: '[data-record-row]',
+  });
+  const refreshActivity = paginateView(body.closest('.table-wrap'), {
+    label: 'Activity log', selector: '[data-record-row]',
+  });
   const update = () => {
     const query = search.value.trim().toLowerCase();
     const visible = audit.filter(row => `${row.userName || row.user} ${row.user} ${row.action} ${JSON.stringify(row.record)}`.toLowerCase().includes(query));
-    body.innerHTML = visible.map(row => `<tr><td class="sp-nowrap">${activityTime(ui, row.time)}</td><td>${ui.escape(row.userName || row.user)}</td>
+    body.innerHTML = visible.map(row => `<tr data-record-row><td class="sp-nowrap">${activityTime(ui, row.time)}</td><td>${ui.escape(row.userName || row.user)}</td>
       <td>${ui.escape(row.action)}</td><td dir="auto">${ui.escape(typeof row.record === 'string' ? row.record : JSON.stringify(row.record ?? ''))}</td>
       <td><button class="btn btn-ghost" type="button" data-audit="${ui.escape(row.id)}">Details</button></td>
     </tr>`).join('') || emptyRow(5, 'No activity matches.');
+    refreshActivity(true);
   };
   search.addEventListener('input', update);
   body.addEventListener('click', event => {
@@ -544,14 +594,23 @@ export function renderSetup(route, ui) {
   let content;
   let visibleMode;
   const createView = (renderer, unlock) => {
-    const view = {};
-    view.node = renderer({ ...ui, setActions: actions => { view.actions = actions; } }, unlock);
+    const view = { revision: ui.demo.revision(), dirty: false };
+    view.node = renderer({
+      ...ui,
+      setActions: actions => { view.actions = actions; },
+      setDirty: dirty => {
+        view.dirty = Boolean(dirty);
+        ui.setDirty(view.dirty);
+      }
+    }, unlock);
     return view;
   };
   const update = () => {
     const locked = Boolean(setupLocked(ui));
-    if (visibleMode === locked) return;
-    const view = locked ? createView(renderUnlock, update) : (content ??= createView(render));
+    const refreshContent = !locked && (!content || (!content.dirty && content.revision !== ui.demo.revision()));
+    if (visibleMode === locked && !refreshContent) return;
+    if (refreshContent) content = createView(render);
+    const view = locked ? createView(renderUnlock, update) : content;
     host.replaceChildren(view.node);
     ui.setActions(view.actions);
     visibleMode = locked;

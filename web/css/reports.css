@@ -35,7 +35,6 @@
 .report-item-ledger-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; font-size: 1.05rem; font-weight: 700; }
 .report-print { height: auto; min-height: 42px; margin-inline-start: auto; }
 .report-print .report-urdu { color: inherit; line-height: 1.45; }
-.report-print kbd { color: inherit; background: #ffffff20; border-color: #ffffff60; }
 .report-preview { min-width: 0; padding: clamp(13px, 2.4vw, 28px); }
 .report-sheet { color: #16263c; }
 .report-sheet-header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 24px; padding-bottom: 13px; border-bottom: 2px solid #2e557e; }

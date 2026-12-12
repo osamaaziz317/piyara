@@ -184,19 +184,6 @@
 .entry-low { color: #a3333d; font-weight: 750; }
 .entry-open-record { width: 31px; min-height: 29px; }
 .entry-empty-cell { padding: 25px 10px !important; text-align: center; color: var(--muted); }
-.entry-list-footer {
-  display: flex;
-  min-height: 47px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 13px 6px 15px;
-  border-top: 1px solid var(--line);
-  font-size: 12px;
-}
-.entry-pagination { display: flex; gap: 2px; }
-.entry-pagination .btn { width: 31px; min-height: 28px; padding: 2px; }
-
 .entry-posting { display: grid; gap: 14px; }
 .entry-form-card { padding: 14px 17px 17px; }
 .entry-form-card-header {

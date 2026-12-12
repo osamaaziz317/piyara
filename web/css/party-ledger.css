@@ -60,6 +60,7 @@
 .ledger-account-code { text-align: center; }
 
 .party-ledger-preview { overflow-x: auto; min-width: 0; }
+.party-ledger-preview + .pagination-bar { max-width: 816px; margin-inline: auto; }
 
 .party-ledger-sheet {
   --ledger-blue: #090578;
