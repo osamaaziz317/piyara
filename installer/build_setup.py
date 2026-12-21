@@ -1,4 +1,4 @@
-"""Compile the private offline Windows installer from pinned release inputs."""
+"""Compile the private Windows installer from pinned release inputs."""
 
 import argparse
 import hashlib
@@ -29,7 +29,7 @@ def require_win64(executable):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("postgres", "chromium", "vc-redist", "seed", "iscc"):
+    for name in ("postgres", "chromium", "vc-redist", "seed", "iscc", "license-config"):
         parser.add_argument(f"--{name}", type=lambda value: Path(value).resolve(), required=True)
     parser.add_argument("--version", required=True)
     args = parser.parse_args()
@@ -54,7 +54,7 @@ def main():
     if digest != json.loads(manifest.read_text(encoding="utf-8"))["sha256"]:
         parser.error("The release snapshot does not match its manifest.")
 
-    build()
+    build(args.license_config)
     windows = ROOT / "build" / "windows"
     payload = windows / "payload"
     if payload.exists():

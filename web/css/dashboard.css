@@ -86,6 +86,9 @@
 .login-form-side h1 { font-size: 27px; }
 .login-form-side > p { margin-top: 7px; color: var(--muted); font-size: 12.5px; }
 .login-form { display: grid; gap: 11px; margin-top: 18px; }
+.license-card { width: min(440px, calc(100% - 32px)); background: var(--surface, white); border-radius: 12px; box-shadow: 0 12px 36px #13243b25; }
+.license-card > h1 { margin-top: 12px; }
+.license-offline { position: fixed; right: 16px; bottom: 28px; z-index: 95; margin: 0; padding: 8px 12px; background: #fff7df; color: #664709; border: 1px solid #eed499; border-radius: 6px; }
 .login-form input, .login-form select { min-height: 39px; }
 .password-field { display: flex; position: relative; align-items: center; }
 .password-field input { width: 100%; padding-right: 38px !important; }

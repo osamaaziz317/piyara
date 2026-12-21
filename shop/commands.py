@@ -16,7 +16,7 @@ from .books import (
 )
 from .db import FINANCIAL, MASTERS, TITLES, add_event, js, masters, new_id
 from .queries import balances, visible
-from .security import ACTIONS, SECTIONS, financial, password_hash, require
+from .security import ACCESS_PAGES, ACTIONS, SECTIONS, document_section, financial, password_hash, require
 
 MASTER_PREFIX = {
     "customers": "C",
@@ -150,7 +150,7 @@ def save_master(conn, b, u, kind, v, remove=False):
     if category not in MASTERS:
         raise ValueError("Unknown master type.")
     rid = v.get("id")
-    require(u, "coding", "delete" if remove else "edit" if rid else "add")
+    require(u, "coding", "delete" if remove else "edit" if rid else "add", page=category)
     m = masters(conn)
     old = next((r for r in m[category] if r["id"] == rid), None)
     if rid and not old:
@@ -307,9 +307,7 @@ def save_doc(conn, b, u, kind, v, cancel=False):
         kind = old["kind"]
     if kind not in TITLES or (old and old["kind"] != kind):
         raise ValueError("Unknown document type.")
-    require(
-        u, "financial" if kind in FINANCIAL else "inventory", "delete" if cancel else "edit" if old else "add"
-    )
+    require(u, document_section(kind), "delete" if cancel else "edit" if old else "add", page=kind)
     check_version(old, v.get("expectedUpdatedAt"))
     if old and old["status"] != "posted":
         raise ValueError("This document was cancelled.")
@@ -460,11 +458,26 @@ def save_user(conn, b, u, v):
         raise ValueError("Invalid staff details.")
     r["active"] = bool(r.get("active", True))
     grants = r.get("permissions", {})
-    r["permissions"] = (
-        {}
-        if r["role"] == "Administrator"
-        else {s: {a: bool(grants.get(s, {}).get(a)) for a in ACTIONS} for s in SECTIONS}
-    )
+    r["permissions"] = {}
+    if r["role"] == "Clerk":
+        previous_grants = before.get("permissions", {}) if before else {}
+        for section in SECTIONS:
+            section_grants = grants.get(section, {})
+            permissions = {action: bool(section_grants.get(action)) for action in ACTIONS}
+            if section in ACCESS_PAGES:
+                previous_section = previous_grants.get(section, {})
+                pages = section_grants.get("pages")
+                if not isinstance(pages, list):
+                    pages = previous_section.get("pages")
+                if isinstance(pages, list):
+                    permissions["pages"] = [page for page in ACCESS_PAGES[section] if page in pages]
+                else:
+                    enabled = section_grants.get("enabled")
+                    if not isinstance(enabled, bool):
+                        enabled = previous_section.get("enabled")
+                    if isinstance(enabled, bool):
+                        permissions["enabled"] = enabled
+            r["permissions"][section] = permissions
     encoded = row["password_hash"] if row else None
     if v.get("password"):
         if rid == u["id"]:

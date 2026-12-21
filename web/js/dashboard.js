@@ -162,9 +162,13 @@ export function renderDashboard(ui) {
   const {demo, go, escape: safe, icon, money, date} = ui;
   const session = demo.session();
   const profile = demo.profile();
+  const canOpen = (route, action = 'view') => {
+    const [section, page] = route.split('.');
+    return demo.can(section, action, page);
+  };
   const canSeeFinance = demo.can('accounting') ||
     ['dashboard', 'coding', 'financial', 'inventory', 'reports'].some(section => demo.can(section, 'financial'));
-  const canSeeInventory = demo.can('inventory');
+  const canSeeLowStock = demo.can('inventory') && canOpen('coding.items');
   const summary = demo.dashboard();
   const dashboard = canSeeFinance ? summary : null;
   const canSeeLPD = canSeeFinance && demo.can('accounting');
@@ -186,12 +190,12 @@ export function renderDashboard(ui) {
     ['inventory.purchase', 'Purchase', 'Record supplier stock', 'package', 'purple'],
     ['financial.receipt', 'Cash receipt', 'Record a payment in', 'arrow-down-left', 'teal'],
     ['financial.payment', 'Cash payment', 'Record a payment out', 'wallet', 'amber']
-  ].filter(([route]) => demo.can(route.split('.')[0], 'add'));
+  ].filter(([route]) => canOpen(route, 'add'));
 
   const activity = summary.activity
-    .filter(document => demo.can(documentRoute(document.kind).split('.')[0]))
+    .filter(document => canOpen(documentRoute(document.kind)))
     .slice(0, 6);
-  const lowStock = canSeeInventory ? summary.lowStock : [];
+  const lowStock = canSeeLowStock ? summary.lowStock : [];
   const dueSoon = canSeeLPD ? demo.overdue().filter(row => row.status === 'due-soon') : [];
   const alerts = [
     ...(canSeeLPD ? [[
@@ -203,11 +207,11 @@ export function renderDashboard(ui) {
       `${dueSoon.length} payment${dueSoon.length === 1 ? '' : 's'} due soon`,
       dueSoon.length ? 'Review payments approaching their due date' : 'Your upcoming payments are clear'
     ]] : []),
-    ...(canSeeInventory ? [[
+    ...(canSeeLowStock ? [[
       'coding.items', 'package', 'blue', `${lowStock.length} low stock item${lowStock.length === 1 ? '' : 's'}`,
       lowStock.length ? lowStock.slice(0, 2).map(item => item.name).join(', ') : 'All items are above minimum stock'
     ]] : [])
-  ].filter(([route]) => route !== 'coding.items' || demo.can('coding'));
+  ];
 
   const node = element('section', 'page dashboard', `
     <div class="dashboard-title page-header">

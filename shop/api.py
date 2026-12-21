@@ -6,7 +6,6 @@ from uuid import UUID
 from . import commands, queries, reports, security
 from .books import accounts, preview_opening
 from .db import (
-    FINANCIAL,
     WORKSPACE_ID,
     add_event,
     business,
@@ -50,6 +49,12 @@ def bootstrap(conn, b, s):
         }
         if user
         else {},
+        "pages": {
+            section: [page for page in pages if security.allowed(user, section, page=page)]
+            for section, pages in security.ACCESS_PAGES.items()
+        }
+        if user
+        else {},
         "reports": [
             r
             for r in (security.MONEY_REPORTS | security.READ_REPORTS | {"voucher-printing"})
@@ -64,6 +69,8 @@ def bootstrap(conn, b, s):
 def read(conn, b, u, op, args):
     if op == "list":
         return queries.master_list(conn, u, *args)
+    if op == "lookup":
+        return queries.master_list(conn, u, *args, lookup=True)
     if op == "browse":
         return queries.browse(conn, u, *args)
     if op == "dashboard":
@@ -72,7 +79,7 @@ def read(conn, b, u, op, args):
         (draft,) = args
         if not isinstance(draft, dict):
             raise TypeError("Enter an opening voucher draft.")
-        security.require(u, "financial", "edit" if draft.get("id") else "add")
+        security.require(u, "financial", "edit" if draft.get("id") else "add", page="opening")
         lines = draft.get("lines")
         if not isinstance(lines, list) or any(not isinstance(line, dict) for line in lines):
             raise TypeError("Enter opening inventory lines.")
@@ -84,16 +91,16 @@ def read(conn, b, u, op, args):
         return (
             queries.stocks(conn, warehouse).get((item, bool(damaged and damaged[0])), {}).get("quantity", 0)
         )
-    if op in ("nextCode", "nextNumber"):
-        security.require(
-            u, "coding" if op == "nextCode" else "financial" if args[0] in FINANCIAL else "inventory"
-        )
-        return (
-            commands.next_code(conn, *args) if op == "nextCode" else commands.next_number(conn, b, *args)[1]
-        )
+    if op == "nextCode":
+        category = "parties" if args[0] in ("customers", "suppliers") else args[0]
+        security.require(u, "coding", page=category)
+        return commands.next_code(conn, *args)
+    if op == "nextNumber":
+        security.require(u, security.document_section(args[0]), page=args[0])
+        return commands.next_number(conn, b, *args)[1]
     if op == "paymentPayees":
-        security.require(u, "financial")
-        return queries.master_list(conn, u, "parties") + [
+        security.require(u, "financial", page="payment")
+        return queries.master_list(conn, u, "parties", lookup=True) + [
             r for r in accounts(masters(conn)).values() if r.get("salesmanId")
         ]
     if op == "salesmanPayments":
@@ -181,7 +188,10 @@ def request(payload, token):
         if op == "bootstrap":
             result = bootstrap(conn, b, s)
         elif op == "status":
-            result = {"sessionId": str(s["public_id"]) if s else None, "revision": b["revision"]}
+            result = {
+                "sessionId": str(s["public_id"]) if s else None, "revision": b["revision"],
+                "username": s["details"]["username"] if s else None,
+            }
         elif op == "claimOwner":
             if conn.execute(
                 "SELECT 1 FROM staff WHERE id=%s AND password_hash IS NOT NULL", (b["owner_id"],)

@@ -137,7 +137,7 @@ export function renderPartyLedger(ui) {
   page.className = 'page secondary-page party-ledger-view';
   page.setAttribute('aria-label', 'Party ledger');
   const groups = [['parties', 'Parties'], ['cash', 'Cash accounts'], ['banks', 'Bank accounts']]
-    .map(([collection, label]) => [label, ui.demo.list(collection)]);
+    .map(([collection, label]) => [label, ui.demo.lookup(collection)]);
   const showBalances = ui.demo.can('accounting', 'financial');
   const pageHeading = `<header class="page-header ledger-page-heading">
     <h1>${ui.sectionHeadingIcon}PARTY LEDGER <span class="urdu" lang="ur" dir="rtl">کھاتہ</span></h1>

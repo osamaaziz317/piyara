@@ -14,13 +14,13 @@ const shortDate = value => `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.s
 const accountText = ({ code, name, urdu }) => [code, name, urdu].filter(Boolean).join(' · ');
 const normalize = value => value.trim().normalize('NFC').toLowerCase();
 
-function statementRow(ui, row, documentAccess) {
+function statementRow(ui, row) {
   const { section, prefix } = DOCUMENT_TYPES[row.kind];
   const type = ['sale', 'counter'].includes(row.kind) ? 'SV' : prefix;
   const number = row.number.match(/^[\w-]+-(\d+)$/)?.[1].replace(/^0+(?=\d)/, '') ?? row.number;
   const title = [row.number, row.reference, row.narration].filter(Boolean).join(' · ');
   const voucher = `<span>${ui.escape(number)}</span><span>${type}</span>`;
-  const detail = documentAccess[section]
+  const detail = ui.demo.can(section, 'view', row.kind)
     ? `<button type="button" class="cash-voucher" aria-label="Open ${ui.escape(row.number)}" data-cash-document="${ui.escape(row.id)}" data-cash-route="${section}.${row.kind}">${voucher}</button>`
     : `<span class="cash-voucher">${voucher}</span>`;
   return `<tr>
@@ -78,8 +78,7 @@ function splitRows(rows, heights, capacity, openingHeight, footerHeight) {
 }
 
 function statementSheets(ui, data, printed) {
-  const documentAccess = { financial: ui.demo.can('financial'), inventory: ui.demo.can('inventory') };
-  const dayRows = data.days.map(day => [day.payments, day.receipts].map(rows => rows.map(row => statementRow(ui, row, documentAccess))));
+  const dayRows = data.days.map(day => [day.payments, day.receipts].map(rows => rows.map(row => statementRow(ui, row))));
   const probe = document.createElement('section');
   probe.className = 'cash-sheet cash-measure';
   probe.innerHTML = statementHeader(ui, data.account, data.days[0], printed, 1, 1) +

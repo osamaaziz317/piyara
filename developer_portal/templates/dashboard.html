@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block title %}Client licenses · FM Solutions Developer Portal{% endblock %}
+{% block head %}<script src="/static/portal.js" defer></script>{% endblock %}
+{% block account %}
+<div class="account">
+  <span>{{ developer_username }}</span>
+  <form method="post" action="/logout">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="secondary">Sign out</button>
+  </form>
+</div>
+{% endblock %}
+{% block content %}
+<main class="frame dashboard">
+  <h1>Client licenses</h1>
+  {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+  {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
+  {% if activation_code %}
+  <section class="notice activation" aria-labelledby="activation-title">
+    <h2 id="activation-title">Activation code{% if code_label %} for {{ code_label }}{% endif %}</h2>
+    <div class="code-row">
+      <code id="activation-code">{{ activation_code }}</code>
+      <button type="button" class="secondary" id="copy-code" hidden>Copy code</button>
+    </div>
+    <p>Save this one-time code for the client’s first launch. It appears here once.</p>
+    <p id="copy-status" class="visually-hidden" role="status"></p>
+  </section>
+  {% endif %}
+  <section class="surface create-license">
+    <form method="post" action="/licenses" class="create-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="client-label">Client label</label>
+        <input id="client-label" name="label" autocomplete="off" required placeholder="Shop or company name">
+      </div>
+      <button type="submit" class="primary">Create license</button>
+    </form>
+  </section>
+  <section class="surface licenses" aria-labelledby="licenses-title">
+    <div class="table-heading">
+      <h2 id="licenses-title">Installations</h2>
+      <button type="button" class="secondary" id="refresh-licenses" hidden>Refresh</button>
+      <p id="refresh-status" class="visually-hidden" role="status"></p>
+    </div>
+    <div class="table-scroll" role="region" aria-labelledby="licenses-title" tabindex="0">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Client</th>
+            <th scope="col">Username</th>
+            <th scope="col">Status</th>
+            <th scope="col">Last seen</th>
+            <th scope="col">Access</th>
+          </tr>
+        </thead>
+        <tbody id="license-rows">
+          {% for row in rows %}
+          <tr>
+            <th scope="row" aria-labelledby="license-client-{{ row.id }}">
+              <span id="license-client-{{ row.id }}" class="client-label">{{ row.label }}</span>
+              <details class="device-actions delete-license">
+                <summary class="secondary" aria-label="Delete license for {{ row.label }}">Delete license</summary>
+                <form action="/licenses/{{ row.id }}/delete" method="post">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <p id="delete-license-{{ row.id }}">Delete the license for {{ row.label }}? Its activation code and access for any linked device will be revoked. A connected desktop stops on its next check.</p>
+                  <button type="submit" class="secondary" aria-describedby="delete-license-{{ row.id }}">Confirm delete</button>
+                </form>
+              </details>
+            </th>
+            <td>{{ row.username or '–' }}</td>
+            <td>
+              <span class="presence {{ 'online' if row.online else 'offline' }}">
+                {% if not row.has_device %}Awaiting activation{% elif row.online %}Online{% else %}Offline{% endif %}
+              </span>
+              {% if row.state_label %}<span class="detail">{{ row.state_label }}</span>{% endif %}
+            </td>
+            <td>
+              {% if row.seen_iso %}
+              <time datetime="{{ row.seen_iso }}">{{ row.seen_display }}</time>
+              {% else %}–{% endif %}
+            </td>
+            <td class="access">
+              <form action="/licenses/{{ row.id }}/access" method="post" class="toggle-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="enabled" value="{{ 'false' if row.enabled else 'true' }}">
+                <button type="submit" class="access-toggle" role="switch" aria-checked="{{ 'true' if row.enabled else 'false' }}" aria-label="Software access for {{ row.label }}">
+                  <span class="switch-track" aria-hidden="true"></span>
+                  <span aria-hidden="true">{{ 'On' if row.enabled else 'Off' }}</span>
+                </button>
+              </form>
+              {% if row.pending_label %}
+              <span class="detail pending">{{ row.pending_label }}</span>
+              {% endif %}
+              <details class="device-actions">
+                <summary>{{ 'Replace device' if row.has_device else 'Replace activation code' }}</summary>
+                <form action="/licenses/{{ row.id }}/replace" method="post">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <p>{% if row.has_device %}Replace this device and create a new activation code for {{ row.label }}?{% else %}Create a new activation code for {{ row.label }}? The previous code will expire.{% endif %}</p>
+                  <button type="submit" class="secondary">Generate replacement code</button>
+                </form>
+              </details>
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="5" class="empty">No client licenses yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+{% endblock %}

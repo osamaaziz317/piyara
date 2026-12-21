@@ -71,7 +71,9 @@ function catalog(route, ui) {
   const content = document.createElement("div");
   content.className = route === "financial" ? "entry-catalog entry-catalog-financial"
     : route === "inventory" ? "entry-catalog entry-catalog-inventory" : "entry-catalog";
-  content.innerHTML = groups.map(group => `<section>
+  const visibleGroups = groups.map(({ name, keys }) => ({ name, keys: keys.filter(key => ui.demo.can(route, "view", key)) }))
+    .filter(group => group.keys.length);
+  content.innerHTML = visibleGroups.map(group => `<section>
     <h2>${group.name}</h2>
     <div class="entry-module-grid">${group.keys.map(key => `
       <button class="card entry-module${["financial", "inventory"].includes(route) ? ` entry-module-${key}` : ""}" type="button" data-route="${route}.${key}">
@@ -134,7 +136,7 @@ function rowsFor(ui, collection, current) {
   if (!collection) return [];
   const lists = collection === "ledger" ? ["parties", "cash", "banks"]
     : collection === "settlement" ? ["cash", "banks"] : [collection];
-  const rows = collection === "payees" ? ui.demo.paymentPayees() : lists.flatMap(key => ui.demo.list(key));
+  const rows = collection === "payees" ? ui.demo.paymentPayees() : lists.flatMap(key => ui.demo.lookup(key));
   return rows.filter(row => row.active || String(row.id) === String(current));
 }
 
@@ -203,12 +205,12 @@ function statusMarkup(record) {
 
 function voucherLineMarkup(ui, record) {
   if (!record.voucherLines) return "";
-  const payees = record.kind === "payment" ? ui.demo.paymentPayees() : ui.demo.list("parties");
-  const accounts = new Map([...payees, ...ui.demo.list("cash"), ...ui.demo.list("banks")].map(row => [row.id, row]));
+  const payees = record.kind === "payment" ? ui.demo.paymentPayees() : ui.demo.lookup("parties");
+  const accounts = new Map([...payees, ...ui.demo.lookup("cash"), ...ui.demo.lookup("banks")].map(row => [row.id, row]));
   const detailLists = {};
   const name = (id, collection) => {
     if (!id) return "";
-    detailLists[collection] ??= new Map(ui.demo.list(collection).map(row => [row.id, row]));
+    detailLists[collection] ??= new Map(ui.demo.lookup(collection).map(row => [row.id, row]));
     return ui.escape(detailLists[collection].get(id)?.name || "");
   };
   const account = id => accounts.has(id) ? bilingual(accounts.get(id), ui) : "—";
@@ -247,7 +249,7 @@ function documentMarkup(ui, record, def, options = {}) {
   };
   const isInventoryDocument = Array.isArray(record.lines);
   const isBreakageDocument = ["breakage-receive", "breakage-dispatch"].includes(record.kind);
-  const items = record.lines?.length ? new Map(ui.demo.list("items").map(item => [String(item.id), item])) : new Map();
+  const items = record.lines?.length ? new Map(ui.demo.lookup("items").map(item => [String(item.id), item])) : new Map();
   const hasLineDiscount = record.lines?.some(line => Number(line.discount) > 0);
   const lineRows = record.lines?.map((line, index) => {
     const item = items.get(String(line.itemId));
@@ -322,7 +324,7 @@ function documentMarkup(ui, record, def, options = {}) {
 function renderDocument(section, kind, ui) {
   const trade = tradeTypes[kind];
   const def = trade || journalTypes[kind];
-  const allowed = action => ui.demo.can(section, action);
+  const allowed = action => ui.demo.can(section, action, kind);
   const page = makePage(ui, {
     title: def.title, nameUrdu: def.urdu, description: def.description, section: trade ? "Inventory" : "Financial transactions",
     actions: button(ui, "browse", "Saved records", "history", "secondary", "F2") +

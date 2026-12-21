@@ -112,8 +112,11 @@
 .sp-check-field input, .sp-permissions input { accent-color: var(--sp-blue); width: 16px; height: 16px; cursor: pointer; }
 .sp-check-field input { flex: none; margin: 1px 0 0; }
 .sp-check-field small { display: block; margin-top: 3px; color: var(--sp-muted); font-size: .77rem; font-weight: 400; line-height: 1.45; }
-.sp-permissions { margin: 0; padding: 0; border: 0; min-width: 0; }
+.sp-user-permissions, .sp-permissions { margin: 0; padding: 0; border: 0; min-width: 0; }
 .sp-permissions legend { padding: 0; margin: 0 0 8px; color: var(--sp-ink); font-size: .87rem; font-weight: 730; }
+.sp-section-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 18px; }
+.sp-section-options .sp-check-field { padding: 4px 0; }
+.sp-section-access-note { margin: 2px 0 0; font-size: .8rem; }
 .sp-permissions .data-table :is(th, td) { padding: 9px 10px; }
 .sp-permissions td { text-align: center; }
 .sp-permissions thead th { text-align: center; }
@@ -143,6 +146,7 @@
 
 @media (max-width: 560px) {
   .sp-form-grid, .sp-audit-values { grid-template-columns: minmax(0, 1fr); }
+  .sp-section-options { grid-template-columns: minmax(0, 1fr); }
   .sp-filter-controls { align-items: stretch; flex-direction: column; width: 100%; }
   .sp-help-topic summary { grid-template-columns: 1fr 16px; }
   .sp-help-topic summary svg { grid-column: 2; grid-row: 1 / span 2; }

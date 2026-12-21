@@ -1,9 +1,10 @@
-import {demo, refreshSession, MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH} from './demo.js';
+import {activateLicense, clearSession, demo, licenseStatus, refreshSession, MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH} from './demo.js';
 import {matchesDecimalStep} from './demo-accounting.js';
 import {date, money, today, escape, element, icon, mark, modal, confirm, toast, feedbackSound, formatDateInput, parseDateInput, formatGroupedNumber, parseGroupedNumber} from './ui.js';
 import {documentRoute, renderDashboard, typeLabel} from './dashboard.js';
 import {entrySymbol, renderEntries} from './entries.js';
 import {renderSecondary} from './secondary.js';
+import {moduleSections} from './workspace-sections.js';
 
 const dateInputSelector = 'input[type="date"], input[name="date"], input[name="from"], input[name="to"], input[data-date-filter], input[data-voucher-date-filter], input[placeholder="DD-MM-YYYY"], input[placeholder="dd-mm-yyyy"]';
 function normalizeDateField(event) {
@@ -60,21 +61,7 @@ document.addEventListener('focusout', event => {
 
 const groups = [
   {id: 'dashboard', title: 'Dashboard', symbol: 'dashboard'},
-  {id: 'coding', title: 'Coding', symbol: 'folder-code', children: [
-    ['parties', 'Party accounts'], ['items', 'Items'], ['cities', 'Cities'],
-    ['categories', 'Item categories'], ['units', 'Units of measurement'], ['groups', 'Account groups'],
-    ['warehouses', 'Warehouses'], ['cash', 'Cash accounts'], ['banks', 'Banks'],
-    ['methods', 'Payment methods'], ['salesmen', 'Salesmen']
-  ]},
-  {id: 'financial', title: 'Financial Transactions', symbol: 'wallet', children: [
-    ['receipt', 'Cash receipt voucher'], ['payment', 'Cash payment voucher'], ['opening', 'Opening balances'],
-    ['journal', 'Journal voucher'], ['transfer', 'Account transfer']
-  ]},
-  {id: 'inventory', title: 'Inventory', symbol: 'package', children: [
-    ['purchase', 'Purchase'], ['counter', 'Counter sale'], ['sale', 'Sale credit'],
-    ['purchase-return', 'Purchase return'], ['sale-return', 'Sale return'],
-    ['breakage-receive', 'Breakage receive'], ['breakage-dispatch', 'Breakage dispatch']
-  ]},
+  ...moduleSections,
   {id: 'accounting', title: 'Accounting', symbol: 'book-open', children: [
     ['ledger', 'Party ledger', 'book'], ['trial', 'Trial balance', 'list'],
     ['sub-trial', 'Sub trial balance', 'layers'], ['profit', 'Profit & loss', 'trending-up']
@@ -121,9 +108,9 @@ function routeIcon(route, size) {
   return icon(entrySymbol(group, child) ?? childSymbol ?? category?.symbol ?? 'file-text', size);
 }
 function sectionsAllowed(route) {
-  const section = groupId(route);
+  const [section, page] = route.split('.');
   if (['dashboard', 'help'].includes(section)) return true;
-  return demo.can(section === 'lpd' ? 'accounting' : section);
+  return demo.can(section === 'lpd' ? 'accounting' : section, 'view', page);
 }
 function initials(name) {
   return String(name || '?').trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
@@ -248,7 +235,7 @@ function renderLogin() {
       } catch (failure) {
         resizeFailure = failure;
       }
-      renderShell();
+      if (form.isConnected) renderShell();
       if (resizeFailure) toast(resizeFailure.message, 'error');
     } catch (failure) {
       error.textContent = failure.message;
@@ -273,7 +260,7 @@ function navigation() {
         <span class="nav-icon">${icon('lock', 17)}</span>Setup
       </button></div>`;
     }
-    const links = group.children?.map(([key, name]) => {
+    const links = group.children?.filter(([key]) => sectionsAllowed(`${group.id}.${key}`)).map(([key, name]) => {
       const route = `${group.id}.${key}`;
       return `<button class="nav-link" type="button" data-nav="${route}">${escape(name)}</button>`;
     }).join('');
@@ -588,7 +575,7 @@ function notifications() {
     if (overdue.length) notices.push(['lpd', 'alert-circle', `${overdue.length} overdue invoice${overdue.length === 1 ? '' : 's'}`, `${formattedMoney(overdue.reduce((total, row) => total + row.outstanding, 0))} past due`]);
     if (soon.length) notices.push(['lpd', 'clock', `${soon.length} payment${soon.length === 1 ? '' : 's'} due soon`, 'View outstanding customer invoices']);
   }
-  if (demo.can('coding') && demo.can('inventory')) {
+  if (sectionsAllowed('coding.items') && demo.can('inventory')) {
     const low = demo.list('items').filter(item => item.active !== false && item.stock <= item.minimumStock);
     if (low.length) notices.push(['coding.items', 'package', `${low.length} low stock item${low.length === 1 ? '' : 's'}`, low.slice(0, 3).map(item => item.name).join(', ')]);
   }
@@ -685,13 +672,13 @@ function openSearch() {
   const input = content.querySelector('input');
   const list = content.querySelector('.global-results');
   const entries = [];
-  if (demo.can('coding')) {
-    for (const [kind, title, symbol] of [['parties', 'Party account', 'users'], ['items', 'Item', 'package']]) {
-      entries.push(...demo.list(kind).map(record => ({
-        primary: record.name, urdu: record.urdu, detail: `${title} · ${record.code}`, symbol, route: `coding.${kind}`, id: record.id,
-        match: `${record.name} ${record.urdu} ${record.code} ${record.barcode || ''}`
-      })));
-    }
+  for (const [kind, title, symbol] of [['parties', 'Party account', 'users'], ['items', 'Item', 'package']]) {
+    const route = `coding.${kind}`;
+    if (!sectionsAllowed(route)) continue;
+    entries.push(...demo.list(kind).map(record => ({
+      primary: record.name, urdu: record.urdu, detail: `${title} · ${record.code}`, symbol, route, id: record.id,
+      match: `${record.name} ${record.urdu} ${record.code} ${record.barcode || ''}`
+    })));
   }
   const normalize = value => value.normalize('NFC').toLocaleLowerCase('en-PK');
   entries.forEach(entry => entry.match = normalize(entry.match));
@@ -853,6 +840,7 @@ function renderFirstOwner(claim) {
     try {
       if (form.password.value !== form.confirm.value) throw new Error('Passwords differ.');
       const session = await demo.claimOwner(claim,form.password.value);
+      if (!form.isConnected) return;
       history.replaceState(null,'',location.pathname);
       renderShell();
       toast('Owner sign-in: '+session.username);
@@ -862,16 +850,70 @@ function renderFirstOwner(claim) {
   };
 }
 
-async function startApplication() {
-  try {
-    await refreshSession();
-  } catch (error) {
-    app.textContent = 'Could not open the PostgreSQL workspace. '+error.message+' Reopen the app after restoring the connection.';
+let displayedAccess;
+let refreshingAccess = false;
+const offlineNotice = element('p', 'license-offline', '');
+offlineNotice.hidden = true;
+offlineNotice.setAttribute('role', 'status');
+app.after(offlineNotice);
+
+function showRestrictedAccess({state}) {
+  if (displayedAccess === state) return;
+  displayedAccess = state;
+  clearSession();
+  clearWorkspace();
+  offlineNotice.hidden = true;
+  const activating = state === 'activation_required';
+  const title = activating ? 'Activate FM Solutions' : state === 'disabled' ? 'Access suspended' : 'Verify your license';
+  const instructions = activating
+    ? 'Connect to the internet and enter the activation code from your software provider. The portal receives the signed-in username and connection status.'
+    : state === 'disabled'
+      ? 'Contact your software provider to restore access. FM Solutions checks for changes automatically.'
+      : 'Connect to the internet. FM Solutions will verify access automatically.';
+  document.title = `FM Solutions | ${title}`;
+  const view = element('main', 'login-view', `
+    <section class="login-form-side license-card" aria-labelledby="license-heading">
+      ${mark()}
+      <h1 id="license-heading" tabindex="-1">${title}</h1>
+      <p>${instructions}</p>
+      ${activating ? `
+        <form class="login-form">
+          <label class="field">Activation code
+            <input name="code" required maxlength="128" autocomplete="off" spellcheck="false">
+          </label>
+          <p class="inline-error" role="alert" hidden></p>
+          <button class="btn btn-primary" type="submit">Activate</button>
+        </form>` : ''}
+    </section>`);
+  app.replaceChildren(view);
+  if (!activating) {
+    view.querySelector('h1').focus();
     return;
   }
-  setInterval(() => {
-    if (shell) refreshSession(true).catch(error => console.error(error.message));
-  }, 5000);
+  const form = view.querySelector('form');
+  const button = form.querySelector('button');
+  const error = form.querySelector('[role="alert"]');
+  form.elements.code.focus();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (button.disabled) return;
+    button.disabled = true;
+    error.hidden = true;
+    try {
+      await activateLicense(form.elements.code.value.trim());
+      await refreshDesktop();
+    } catch (failure) {
+      error.textContent = failure.message;
+      error.hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
+window.addEventListener('fm:license-locked', event => showRestrictedAccess(event.detail));
+
+function showWorkspaceLogin() {
   if (demo.session()) {
     renderShell();
     resizeDesktopWindow({action: 'maximize'}).catch(failure => {
@@ -883,5 +925,39 @@ async function startApplication() {
     if (claim) renderFirstOwner(claim);
     else renderLogin();
   }
+}
+
+async function refreshDesktop() {
+  if (refreshingAccess) return;
+  refreshingAccess = true;
+  try {
+    const access = await licenseStatus();
+    if (access.state !== 'enabled') {
+      showRestrictedAccess(access);
+      return;
+    }
+    const message = access.offline && access.expires_at
+      ? `Offline access ends ${new Date(access.expires_at * 1000).toLocaleString()}.` : '';
+    if (offlineNotice.textContent !== message) offlineNotice.textContent = message;
+    offlineNotice.hidden = !message;
+    if (displayedAccess !== 'enabled') {
+      await refreshSession();
+      displayedAccess = 'enabled';
+      showWorkspaceLogin();
+    } else if (shell) {
+      await refreshSession(true);
+    }
+  } finally {
+    refreshingAccess = false;
+  }
+}
+
+async function startApplication() {
+  const refresh = () => refreshDesktop().catch(error => {
+    if (!displayedAccess) app.textContent = 'Could not open FM Solutions. ' + error.message;
+    else if (error.status !== 423) console.error(error.message);
+  });
+  await refresh();
+  setInterval(refresh, 5000);
 }
 startApplication();

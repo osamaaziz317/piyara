@@ -3,9 +3,14 @@ import hmac
 import secrets
 from uuid import uuid4
 
-from .db import WORKSPACE_ID
+from .db import FINANCIAL, MASTERS, TITLES, WORKSPACE_ID
 
 SECTIONS = ("dashboard", "coding", "financial", "inventory", "accounting", "reports", "setup")
+ACCESS_PAGES = {
+    "coding": MASTERS,
+    "financial": tuple(kind for kind in TITLES if kind in FINANCIAL),
+    "inventory": tuple(kind for kind in TITLES if kind not in FINANCIAL),
+}
 ACTIONS = ("view", "add", "edit", "delete", "print", "export", "financial")
 READ_REPORTS = {
     "cash-statement",
@@ -18,7 +23,14 @@ READ_REPORTS = {
 MONEY_REPORTS = {"account-ledger", "trial-balance", "sub-trial-balance", "profit-loss", "stock-value"}
 
 
-def allowed(user, section, action="view"):
+def document_section(kind):
+    return "financial" if kind in FINANCIAL else "inventory"
+
+
+def allowed(user, section, action="view", *, page=None):
+    section_pages = ACCESS_PAGES.get(section, ())
+    if page is not None and page not in section_pages:
+        return False
     if section in ("dashboard", "help", "window") and action == "view":
         return True
     if section not in SECTIONS or action not in ACTIONS:
@@ -26,6 +38,13 @@ def allowed(user, section, action="view"):
     if user["role"] in ("Administrator", "Super Admin"):
         return True
     grants = user.get("permissions", {}).get(section, {})
+    if section_pages:
+        pages = grants.get("pages")
+        if isinstance(pages, list):
+            if not any(child in pages for child in section_pages) or (page is not None and page not in pages):
+                return False
+        elif grants.get("enabled") is False:
+            return False
     return section != "setup" and bool(grants.get(action) and (section == "dashboard" or grants.get("view")))
 
 
@@ -41,8 +60,8 @@ def can_report(user, report):
     )
 
 
-def require(user, section, action="view"):
-    if not allowed(user, section, action):
+def require(user, section, action="view", *, page=None):
+    if not allowed(user, section, action, page=page):
         raise PermissionError("Your role does not have access to this action.")
 
 

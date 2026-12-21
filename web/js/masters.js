@@ -39,7 +39,7 @@ function choices(values) {
 }
 
 function lookup(ui, kind, current) {
-  return ui.demo.list(kind).filter(row => row.active || String(row.id) === String(current));
+  return ui.demo.lookup(kind).filter(row => row.active || String(row.id) === String(current));
 }
 
 function defaultPartyGroupId(ui, accountType) {
@@ -48,7 +48,7 @@ function defaultPartyGroupId(ui, accountType) {
     Expense: "Operating Expenses", Income: "Other Income"
   };
   const name = defaultGroups[accountType];
-  return name ? ui.demo.list("groups").find(group => group.name === name)?.id || "" : "";
+  return name ? ui.demo.lookup("groups").find(group => group.name === name)?.id || "" : "";
 }
 
 function controlsFor(ui, kind, record = {}) {
@@ -91,7 +91,7 @@ function controlsFor(ui, kind, record = {}) {
       {
         name: "cityCode", label: "City code",
         html: `${textInput("cityCode", record.cityCode, ui, 'data-enter list="entry-city-codes" maxlength="30" aria-describedby="entry-city-caption"')}
-          <datalist id="entry-city-codes">${ui.demo.list("cities").filter(city => city.active || city.code === record.cityCode).map(city => `<option value="${ui.escape(city.code)}">${ui.escape(city.name)}${city.urdu ? ` · ${ui.escape(city.urdu)}` : ""}</option>`).join("")}</datalist>
+          <datalist id="entry-city-codes">${ui.demo.lookup("cities").filter(city => city.active || city.code === record.cityCode).map(city => `<option value="${ui.escape(city.code)}">${ui.escape(city.name)}${city.urdu ? ` · ${ui.escape(city.urdu)}` : ""}</option>`).join("")}</datalist>
           <small class="entry-field-hint" id="entry-city-caption"></small>`
       },
       input("Complete address", "address", { extra: 'maxlength="200" dir="auto"' }),
@@ -146,7 +146,7 @@ function controlsFor(ui, kind, record = {}) {
 function masterColumns(kind, ui) {
   const def = masterDefinitions[kind];
   const status = item => `<span class="chip entry-status ${item.active ? "entry-status-green" : "entry-status-gray"}">${item.active ? "Active" : "Inactive"}</span>`;
-  const related = (section, id) => ui.demo.list(section).find(record => String(record.id) === String(id))?.name;
+  const related = (section, id) => ui.demo.lookup(section).find(record => String(record.id) === String(id))?.name;
   const balance = value => value
     ? `${value < 0 ? negativeMoney(ui, value) : ui.money(value)} ${value < 0 ? "Cr" : "Dr"}`
     : ui.money(0);
@@ -159,7 +159,7 @@ function masterColumns(kind, ui) {
       { label: "Type", cell: item => ui.escape(item.accountType) },
       { label: "Phone", cell: item => ui.escape(item.phone || "—") }
     );
-    if (ui.demo.can("coding", "financial")) {
+    if (ui.demo.can("coding", "financial", kind)) {
       columns.push({ label: "Balance", cell: item => `<span class="entry-number">${ui.escape(balance(item.balance))}</span>` });
     }
   } else if (def.type === "item") {
@@ -215,7 +215,7 @@ function connectCityField(form, ui) {
   const city = form.elements.namedItem("cityCode");
   if (!city) return;
   const caption = form.querySelector("#entry-city-caption");
-  const cities = ui.demo.list("cities");
+  const cities = ui.demo.lookup("cities");
   function update() {
     const code = city.value.trim().toLocaleUpperCase();
     const found = cities.find(row => code === row.code.toLocaleUpperCase() && (row.active || row.code === city.defaultValue));
@@ -233,7 +233,7 @@ function connectCityField(form, ui) {
 
 export function renderMaster(kind, ui) {
   const def = masterDefinitions[kind];
-  const allowed = action => ui.demo.can("coding", action);
+  const allowed = action => ui.demo.can("coding", action, kind);
   const page = makePage(ui, {
     title: def.title, nameUrdu: def.urdu, section: "Coding", description: def.description,
     actions: allowed("add") ? button(ui, "add", `Add ${def.singular}`, "plus", "primary", "F3") : ""
@@ -333,11 +333,11 @@ export function renderMaster(kind, ui) {
             <div${attribute.wide ? ' class="entry-field-wide"' : ""}><dt>${attribute.label}</dt><dd dir="auto">${valueMarkup(attribute, record)}</dd></div>`).join("")}
         </dl>
         ${recordHistory(ui, record)}
-        ${salesman ? salesmanPaymentMarkup(ui, record, ui.demo.can("financial")) : ""}
+        ${salesman ? salesmanPaymentMarkup(ui, record, ui.demo.can("financial", "view", "payment")) : ""}
         <div class="entry-modal-actions">
           ${allowed("delete") ? button(ui, "remove", "Delete", "trash", "ghost", "F8") : ""}
           <div>
-            ${salesman && record.active && ui.demo.can("financial", "add") ? button(ui, "new-payment", "Record payment", "wallet", "primary") : ""}
+            ${salesman && record.active && ui.demo.can("financial", "add", "payment") ? button(ui, "new-payment", "Record payment", "wallet", "primary") : ""}
             ${allowed("print") ? button(ui, "print", "Print", "printer", "print", "F7") : ""}
             ${allowed("edit") ? button(ui, "edit", "Edit record", "edit", "primary", "F4") : ""}
           </div>

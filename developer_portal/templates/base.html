@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Developer Portal · FM Solutions{% endblock %}</title>
+  <link rel="stylesheet" href="/static/portal.css">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <header class="topbar">
+    <div class="frame topbar-content">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">FM</span>
+        <span>FM Solutions<small>Developer Portal</small></span>
+      </div>
+      {% block account %}{% endblock %}
+    </div>
+  </header>
+  {% block content %}{% endblock %}
+</body>
+</html>

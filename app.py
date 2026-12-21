@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import ExitStack
 from decimal import Decimal
 from http import HTTPStatus
 from http.cookies import SimpleCookie
@@ -173,12 +174,56 @@ class PrototypeServer(ThreadingHTTPServer):
     daemon_threads = True
     browser_pid = None
 
-    def __init__(self, port, desktop_window):
+    def __init__(self, port, desktop_window, license_client=None):
         super().__init__((ADDRESS, port), PrototypeHandler)
         self.host_header = f"{ADDRESS}:{self.server_port}"
         self.origin = f"http://{self.host_header}"
         self.window_token = secrets.token_urlsafe(24) if desktop_window and sys.platform == "win32" else ""
         self.desktop_loaded = threading.Event()
+        self.license_client = license_client
+        self.owner_setup = None
+
+    def request(self, payload, token):
+        from shop import api
+
+        def business_request(op):
+            if op == "claimOwner":
+                claim = payload.pop("claim", "")
+                if not self.owner_setup or not isinstance(claim, str) or not hmac.compare_digest(
+                    claim, self.owner_setup
+                ):
+                    raise PermissionError("Open the desktop launcher to set the first owner password.")
+            result, status, cookie = api.request(payload, token)
+            if op == "claimOwner" and status == 200:
+                self.owner_setup = None
+            return result, status, cookie
+
+        op = payload.get("op")
+        client = self.license_client
+        if op == "licenseStatus":
+            status = client.status() if client else {"state": "enabled", "offline": False, "expires_at": None}
+            return {"value": status}, HTTPStatus.OK, None
+        if op == "activateLicense" and client:
+            from shop.licensing import LicenseError
+
+            try:
+                return {"value": client.activate(payload.get("code"))}, HTTPStatus.OK, None
+            except LicenseError as error:
+                return {"error": str(error)}, HTTPStatus.CONFLICT, None
+        if not client:
+            return business_request(op)
+        with client.access() as access:
+            if access["state"] != "enabled":
+                return {
+                    "error": "FM Solutions access is locked.",
+                    "license": access,
+                }, HTTPStatus.LOCKED, ""
+            result, status, cookie = business_request(op)
+            if op in ("claimOwner", "signIn", "signOut", "bootstrap", "status") and status == 200:
+                value = result["value"]
+                session = value.get("session")
+                client.set_username(session["username"] if session else value.get("username"))
+            return result, status, cookie
 
 
 class PrototypeHandler(BaseHTTPRequestHandler):
@@ -258,15 +303,7 @@ class PrototypeHandler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(size), parse_float=Decimal)
             if not isinstance(payload, dict):
                 raise TypeError("Expected an API request object.")
-            if payload.get("op") == "claimOwner":
-                claim = payload.pop("claim", "")
-                if not getattr(self.server, "owner_setup", None) or not hmac.compare_digest(
-                    claim, self.server.owner_setup
-                ):
-                    raise PermissionError("Open the desktop launcher to set the first owner password.")
-            result, status, cookie = api.request(payload, session.value if session else "")
-            if payload.get("op") == "claimOwner" and status == 200:
-                self.server.owner_setup = None
+            result, status, cookie = self.server.request(payload, session.value if session else "")
         except PermissionError as error:
             result, status = {"error": str(error)}, 403
         except api.Conflict as error:
@@ -384,6 +421,10 @@ def main(parser_class=argparse.ArgumentParser):
         "--port", type=int, default=DEFAULT_PORT, help=f"Loopback port (default {DEFAULT_PORT})."
     )
     parser.add_argument("--profile", type=Path, help="Override the desktop browser profile directory.")
+    frozen = getattr(sys, "frozen", False)
+    if not frozen:
+        parser.add_argument("--license-config", type=Path, help="Use the supplied license portal for this source run.")
+        parser.add_argument("--allow-local-license-portal", action="store_true", help="Allow HTTP loopback for portal testing.")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("init-db", help="Initialize or upgrade the configured database")
     importer = commands.add_parser("import-fm-solutions", help="Import an FM-001 backup into empty books")
@@ -391,16 +432,20 @@ def main(parser_class=argparse.ArgumentParser):
     importer.add_argument("--check", action="store_true", help="Validate and roll back the import")
     commands.add_parser("set-owner-password", help="Set the local shop owner's password")
     args = parser.parse_args()
+    license_config = Path(__file__).resolve().with_name("fm-license.json") if frozen else args.license_config
+    if license_config and args.command:
+        parser.error("Use FM Solutions Setup to maintain an installed database.")
     try:
         import psycopg
 
-        from shop.db import business, check_schema, connect, initialize
+        from shop.db import business, check_schema, config_dir, connect, initialize
         from shop.importer import import_file, set_owner
     except ImportError as error:
         env_python = Path(__file__).resolve().parent / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         if sys.prefix == sys.base_prefix and env_python.is_file():
             os.execv(env_python, [str(env_python), *sys.argv])
         parser.exit(1, f"Install requirements.txt in the project environment first. {error}\n")
+    license_client = None
     try:
         with connect() as conn:
             if args.command == "init-db":
@@ -422,6 +467,30 @@ def main(parser_class=argparse.ArgumentParser):
             owner_ready = conn.execute(
                 "SELECT 1 FROM staff WHERE id=%s AND password_hash IS NOT NULL", (shop["owner_id"],)
             ).fetchone()
+            if license_config:
+                from uuid import UUID
+
+                from shop.licensing import LicenseClient, read_license_config
+
+                identity = conn.execute(
+                    "SELECT current_setting('fm_solutions.installation', true) AS id"
+                ).fetchone()["id"]
+                if not identity:
+                    raise ValueError("The shop database needs an FM Solutions installation ID.")
+                identity = str(UUID(identity))
+                allow_loopback = not frozen and args.allow_local_license_portal
+
+                def invalidate_sessions():
+                    with connect() as session_conn:
+                        session_conn.execute("DELETE FROM sessions")
+
+                license_client = LicenseClient(
+                    **read_license_config(license_config, allow_insecure_loopback=allow_loopback),
+                    installation_id=identity,
+                    state_path=config_dir() / "licenses" / f"{identity}.bin",
+                    on_lock=invalidate_sessions,
+                    allow_insecure_loopback=allow_loopback,
+                )
     except (ValueError, KeyError, TypeError, OSError, psycopg.Error) as error:
         parser.exit(1, f"Could not open FM Solutions books. {error}\n")
 
@@ -430,11 +499,14 @@ def main(parser_class=argparse.ArgumentParser):
         parser.exit(1, "Edge or Chrome could not be found. Run with --no-launch for a browser preview.\n")
 
     try:
-        server = PrototypeServer(args.port, bool(browser))
+        server = PrototypeServer(args.port, bool(browser), license_client)
     except OSError as error:
         parser.exit(1, f"Could not start FM Solutions on port {args.port}. {error}\n")
 
-    with server:
+    with server, ExitStack() as cleanup:
+        if license_client:
+            cleanup.callback(license_client.stop)
+            license_client.start(wait_for_check=True)
         url = server.origin + "/"
         print(f"FM Solutions is available at {url}", flush=True)
         server.owner_setup = secrets.token_urlsafe(32) if browser and not owner_ready else None

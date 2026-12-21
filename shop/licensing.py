@@ -1,0 +1,414 @@
+"""FM Solutions desktop activation and signed access decisions."""
+
+import base64
+import ctypes
+import json
+import os
+import re
+import secrets
+import tempfile
+import threading
+import time
+from contextlib import contextmanager, suppress
+from ctypes import wintypes
+from dataclasses import dataclass
+from http.client import HTTPException
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import UUID
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+
+OFFLINE_SECONDS = 24 * 60 * 60
+POLL_SECONDS = 30
+REQUEST_TIMEOUT = 4
+MAX_RESPONSE = 8192
+URLSAFE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+class LicenseError(ValueError):
+    """A license operation failed and can be reported to the desktop."""
+
+
+class CredentialRejected(LicenseError):
+    """The portal no longer recognizes the activated installation."""
+
+
+def decode_urlsafe(value):
+    if not isinstance(value, str) or not URLSAFE.fullmatch(value):
+        raise ValueError("Invalid base64url value")
+    return base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+
+
+def portal_origin(value, allow_insecure_loopback):
+    try:
+        if not isinstance(value, str) or any(ord(char) <= 32 for char in value) or "\\" in value:
+            raise ValueError()
+        url = urlsplit(value)
+        loopback = allow_insecure_loopback and url.scheme == "http" and url.hostname in ("127.0.0.1", "::1")
+        if (url.scheme != "https" and not loopback or not url.hostname or url.username is not None
+                or url.path not in ("", "/") or url.query or url.fragment
+                or url.port == 0 or "?" in value or "#" in value):
+            raise ValueError()
+    except ValueError as error:
+        raise LicenseError("The license portal address must be an HTTPS origin.") from error
+    return value.rstrip("/")
+
+
+def verification_key(value):
+    try:
+        return Ed25519PublicKey.from_public_bytes(value if isinstance(value, bytes) else decode_urlsafe(value))
+    except (ValueError, TypeError) as error:
+        raise LicenseError("The license portal verification key is invalid.") from error
+
+
+def read_license_config(path, *, allow_insecure_loopback=False):
+    try:
+        settings = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise LicenseError("The license portal configuration could not be read.") from error
+    if (not isinstance(settings, dict) or settings.keys() != {"portal_url", "public_key"}
+            or not isinstance(settings["public_key"], str)):
+        raise LicenseError("The license configuration requires a portal address and public key.")
+    settings["portal_url"] = portal_origin(settings["portal_url"], allow_insecure_loopback)
+    verification_key(settings["public_key"])
+    return settings
+
+
+@dataclass(frozen=True)
+class Decision:
+    encoded: str
+    enabled: bool
+    version: int
+    issued_at: int
+    expires_at: int | None
+
+    @classmethod
+    def verify(cls, encoded, key, installation_id):
+        try:
+            if not isinstance(encoded, str) or len(encoded) > MAX_RESPONSE:
+                raise ValueError()
+            body, signature = map(decode_urlsafe, encoded.split("."))
+            key.verify(signature, body)
+            claims = json.loads(body)
+            enabled, version, issued, expires = (
+                claims["enabled"], claims["version"], claims["issued_at"], claims["expires_at"]
+            )
+            if (claims["installation_id"] != installation_id or type(enabled) is not bool
+                    or type(version) is not int or version < 1 or type(issued) is not int or issued < 0):
+                raise ValueError()
+            if enabled and (type(expires) is not int or expires != issued + OFFLINE_SECONDS):
+                raise ValueError()
+            if not enabled and expires is not None:
+                raise ValueError()
+            return cls(encoded, enabled, version, issued, expires)
+        except (InvalidSignature, KeyError, TypeError, ValueError) as error:
+            raise LicenseError("The portal returned an invalid access decision.") from error
+
+
+class NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, request, file, code, message, headers, new_url):
+        return None
+
+
+class DataBlob(ctypes.Structure):
+    _fields_ = (("length", wintypes.DWORD), ("data", ctypes.c_void_p))
+
+
+def protect_windows(data, *, decrypt=False):
+    if os.name != "nt":
+        return data
+
+    crypt = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.LocalFree.argtypes = (ctypes.c_void_p,)
+    kernel.LocalFree.restype = ctypes.c_void_p
+    process = crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
+    process.argtypes = (ctypes.POINTER(DataBlob), ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                        ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DataBlob))
+    process.restype = wintypes.BOOL
+
+    source = ctypes.create_string_buffer(data)
+    protected = DataBlob()
+    if not process(ctypes.byref(DataBlob(len(data), ctypes.addressof(source))),
+                   None, None, None, None, 1, ctypes.byref(protected)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return ctypes.string_at(protected.data, protected.length)
+    finally:
+        kernel.LocalFree(protected.data)
+
+
+class LicenseClient:
+    def __init__(self, portal_url, public_key, installation_id, state_path, *, on_lock=None,
+                 allow_insecure_loopback=False, clock=time.time, monotonic=time.monotonic, transport=None):
+        self.origin = portal_origin(portal_url, allow_insecure_loopback)
+        self.key = verification_key(public_key)
+        self.installation_id = str(UUID(str(installation_id)))
+        self.state_path = Path(state_path)
+        self.on_lock = on_lock
+        self._clock = clock
+        self._monotonic = monotonic
+        self._binding = [self.origin, self.key.public_bytes_raw().hex(), self.installation_id]
+        self._opener = build_opener(NoRedirects())
+        self._request = transport or self._post
+        self._lock = threading.RLock()
+        self._network_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._first_check = threading.Event()
+        self._worker = None
+        self._decision = None
+        self._device_token = None
+        self._username = None
+        self._online = False
+        self._storage_error = False
+        self._wipe_pending = on_lock is not None
+        self._was_enabled = False
+        self._wipe_retry_at = 0
+        self._time_mark = monotonic()
+        self._time_floor = clock()
+        self._saved_time = 0
+        self._clock_unverified = False
+        self._load()
+
+    def _load(self):
+        try:
+            state = json.loads(protect_windows(self.state_path.read_bytes(), decrypt=True))
+            if state["binding"] != self._binding:
+                return
+            token = state["device_token"]
+            encoded = state["decision"]
+            checkpoint = state["time_floor"]
+            pending = state["wipe_pending"]
+            if (token is not None and (len(token) != 43 or len(decode_urlsafe(token)) != 32)
+                    or type(checkpoint) is not int or checkpoint < 0 or type(pending) is not bool
+                    or encoded is not None and token is None):
+                return
+            decision = Decision.verify(encoded, self.key, self.installation_id) if encoded is not None else None
+        except (OSError, ValueError, TypeError, KeyError):
+            return
+        self._decision = decision
+        self._device_token = token
+        self._wipe_pending = pending and self.on_lock is not None
+        self._was_enabled = bool(decision and decision.enabled)
+        self._saved_time = checkpoint
+        self._clock_unverified = self._time_floor < checkpoint - 5
+        self._time_floor = max(self._time_floor, checkpoint, decision.issued_at if decision else 0)
+
+    def _save(self):
+        data = {
+            "binding": self._binding,
+            "device_token": self._device_token,
+            "decision": self._decision.encoded if self._decision else None,
+            "time_floor": int(self._time_floor),
+            "wipe_pending": self._wipe_pending,
+        }
+        temporary = None
+        try:
+            self.state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(prefix=".license-", dir=self.state_path.parent)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(protect_windows(json.dumps(data, separators=(",", ":")).encode("utf-8")))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self.state_path)
+        except OSError:
+            self._storage_error = True
+            return False
+        finally:
+            if temporary is not None:
+                with suppress(OSError):
+                    Path(temporary).unlink(missing_ok=True)
+        self._saved_time = data["time_floor"]
+        self._storage_error = False
+        return True
+
+    def _now(self):
+        stamp = self._monotonic()
+        self._time_floor = max(self._clock(), self._time_floor + max(0, stamp - self._time_mark))
+        self._time_mark = stamp
+        return self._time_floor
+
+    def _status(self, *, save=False):
+        if self._stop.is_set():
+            return {"state": "verification_required", "expires_at": None, "offline": True}
+        now = self._now()
+        decision = self._decision
+        expires = decision.expires_at if decision else None
+        if decision is None:
+            state = "activation_required"
+        elif not decision.enabled:
+            state = "disabled"
+        elif self._clock_unverified or now >= expires:
+            state = "verification_required"
+        else:
+            state = "enabled"
+
+        if state != "enabled" and self._was_enabled:
+            self._was_enabled = False
+            self._username = None
+            self._wipe_pending = self.on_lock is not None
+            save = True
+        if save or ((decision and decision.enabled or self._storage_error) and now - self._saved_time >= POLL_SECONDS):
+            self._save()
+        if self._wipe_pending and self._time_mark >= self._wipe_retry_at:
+            try:
+                self.on_lock()
+            except Exception:
+                self._wipe_retry_at = self._time_mark + 5
+            else:
+                self._wipe_pending = False
+                self._save()
+
+        if state == "enabled" and (self._wipe_pending or self._storage_error):
+            state = "verification_required"
+        self._was_enabled = state == "enabled"
+        return {"state": state, "expires_at": expires, "offline": not self._online}
+
+    def status(self):
+        with self._lock:
+            return self._status()
+
+    @contextmanager
+    def access(self):
+        with self._lock:
+            yield self._status()
+
+    def set_username(self, username):
+        with self._lock:
+            self._username = username
+
+    def _post(self, path, payload, token=None):
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        request = Request(self.origin + path, json.dumps(payload).encode("utf-8"), headers, method="POST")
+        try:
+            with self._opener.open(request, timeout=REQUEST_TIMEOUT) as response:
+                body = response.read(MAX_RESPONSE + 1)
+            if len(body) > MAX_RESPONSE:
+                raise ValueError()
+            return json.loads(body)
+        except HTTPError as error:
+            error.close()
+            if token and error.code == 401:
+                raise CredentialRejected("The portal requires this installation to be activated again.") from error
+            if not token and error.code in (400, 401, 403, 409, 410, 422):
+                raise LicenseError("The portal could not accept this activation code.") from error
+            raise LicenseError("The license portal is temporarily unavailable.") from error
+        except (OSError, HTTPException, ValueError) as error:
+            raise LicenseError("The license portal could not be reached or returned an invalid response.") from error
+
+    def _apply(self, reply):
+        decision = Decision.verify(
+            reply.get("decision") if isinstance(reply, dict) else None, self.key, self.installation_id
+        )
+        previous = self._decision
+        if previous and (
+            decision.version < previous.version or
+            decision.version == previous.version and
+            (decision.enabled != previous.enabled or decision.issued_at < previous.issued_at)
+        ):
+            raise LicenseError("The portal returned an older access decision.")
+
+        now = self._now()
+        fresh = previous is None or decision.version > previous.version or decision.issued_at > previous.issued_at
+        verified_time = max(self._clock() if fresh else now, decision.issued_at)
+        if decision.enabled and verified_time >= decision.expires_at:
+            raise LicenseError("The portal returned an expired access decision. Check the computer clock.")
+        self._status()
+        self._time_floor = verified_time
+        self._clock_unverified = False
+        self._decision = decision
+        self._online = True
+        return self._status(save=decision != previous)
+
+    def activate(self, code):
+        if not isinstance(code, str) or not 1 <= len(code.strip()) <= 128:
+            raise LicenseError("Enter the activation code from your software provider.")
+        with self._network_lock:
+            with self._lock:
+                if self._stop.is_set():
+                    raise LicenseError("FM Solutions is closing.")
+                if self._decision is not None:
+                    return self._status()
+                if self._device_token is None:
+                    self._device_token = secrets.token_urlsafe(32)
+                if not self._save():
+                    raise LicenseError("The activation credential could not be saved on this computer.")
+                token = self._device_token
+            reply = self._request("/api/v1/activate", {
+                "installation_id": self.installation_id, "device_token": token, "code": code.strip(),
+            })
+            with self._lock:
+                if self._stop.is_set():
+                    raise LicenseError("FM Solutions is closing.")
+                status = self._apply(reply)
+            self._wake.set()
+            return status
+
+    def _acknowledgement(self, state):
+        if self._decision is None or self._storage_error or state == "verification_required":
+            return None, None
+        return self._decision.version, self._decision.enabled
+
+    def _heartbeat(self):
+        with self._network_lock:
+            with self._lock:
+                if self._stop.is_set():
+                    return False
+                state = self._status()["state"]
+                token = self._device_token
+                if not token or self._decision is None:
+                    return False
+                version, enabled = self._acknowledgement(state)
+                presence = "locked" if state != "enabled" else "signed_in" if self._username else "login"
+                payload = {
+                    "installation_id": self.installation_id, "username": self._username,
+                    "app_state": presence, "applied_version": version, "applied_enabled": enabled,
+                }
+            try:
+                reply = self._request("/api/v1/heartbeat", payload, token)
+                with self._lock:
+                    if self._stop.is_set():
+                        return False
+                    state = self._apply(reply)["state"]
+                    return self._acknowledgement(state) != (version, enabled)
+            except CredentialRejected:
+                with self._lock:
+                    if self._stop.is_set():
+                        return False
+                    self._online = False
+                    self._device_token = None
+                    self._decision = None
+                    self._status(save=True)
+            except LicenseError:
+                with self._lock:
+                    self._online = False
+            return False
+
+    def _poll(self):
+        while not self._stop.is_set():
+            self._wake.clear()
+            changed = self._heartbeat()
+            self._first_check.set()
+            if changed and not self._stop.is_set():
+                self._heartbeat()
+            self._wake.wait(POLL_SECONDS)
+
+    def start(self, wait_for_check=True):
+        if self._worker is None:
+            self._worker = threading.Thread(target=self._poll, name="license-heartbeat", daemon=True)
+            self._worker.start()
+        if wait_for_check:
+            self._first_check.wait(REQUEST_TIMEOUT + 1)
+
+    def stop(self):
+        with self._lock:
+            self._stop.set()
+        self._wake.set()

@@ -3,6 +3,7 @@ import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from './demo.js';
 import { emptyRow, options, secondaryPage } from './secondary-components.js';
 import { formatGroupedNumber, parseGroupedNumber } from './ui.js';
 import { paginateView } from './pagination.js';
+import { moduleSections } from './workspace-sections.js';
 
 const numberingFields = [
   ['receipt', 'Cash receipt', 'CRV'], ['payment', 'Cash payment', 'CPV'],
@@ -14,7 +15,7 @@ const numberingFields = [
 ];
 
 const permissionSections = [
-  ['coding', 'Coding'], ['financial', 'Financial transactions'], ['inventory', 'Inventory'],
+  ...moduleSections.map(({ id, title }) => [id, title]),
   ['accounting', 'Accounting and late payments'], ['reports', 'Reports'], ['setup', 'Setup'],
 ];
 const permissionActions = [['view', 'View'], ['add', 'Add'], ['edit', 'Edit'], ['delete', 'Delete'], ['print', 'Print'], ['export', 'Export'], ['financial', 'Financial information']];
@@ -225,18 +226,40 @@ function renderSettings(ui) {
   return page;
 }
 
-function permissionMatrix(existing = {}) {
+function permissionMatrix(existing) {
   return `<fieldset class="sp-permissions"><legend>Section permissions</legend>
+    <label class="sp-check-field"><input type="checkbox" data-select-permissions><span>Select All</span></label>
     <div class="table-wrap"><table class="data-table">
       <thead><tr><th scope="col">Section</th>${permissionActions.map(([, label]) => `<th scope="col">${label}</th>`).join('')}</tr></thead>
       <tbody>${permissionSections.map(([section, title]) => `<tr><th scope="row">${title}</th>
         ${permissionActions.map(([action, label]) => {
           const unavailable = section === 'setup' || (action === 'financial' && !['financial', 'accounting', 'reports'].includes(section));
-          const checked = !unavailable && (existing[section]?.[action] ?? (action === 'view' && section === 'coding'));
+          const checked = !unavailable && existing[section]?.[action];
           return `<td>${unavailable ? '<span aria-hidden="true" class="muted">—</span>' : `<input name="${section}.${action}" type="checkbox" aria-label="${title}, ${label}" ${checked ? 'checked' : ''}>`}</td>`;
         }).join('')}
       </tr>`).join('')}</tbody>
     </table></div>
+  </fieldset>`;
+}
+
+function userPermissions(user) {
+  const existing = user ? (user.permissions ?? {}) : { coding: { view: true } };
+  return `<fieldset class="sp-user-permissions sp-stack" aria-label="User permissions">
+    <fieldset class="sp-permissions"><legend>Section access</legend>
+      <label class="sp-check-field"><input type="checkbox" data-select-pages><span>Select All</span></label>
+      <div class="sp-section-options">
+        ${moduleSections.map(({ id, title, children }) => {
+          const { enabled, view, pages } = existing[id] ?? {};
+          const defaultAccess = Boolean(user && view && enabled !== false);
+          return `<fieldset class="sp-permissions"><legend>${id === 'financial' ? `${title} (FT)` : title}</legend>
+            ${children.map(([page, label]) => checkbox(`${id}.page.${page}`, label,
+              Array.isArray(pages) ? pages.includes(page) : defaultAccess)).join('')}
+          </fieldset>`;
+        }).join('')}
+      </div>
+      <p class="muted sp-section-access-note">Each selected page also needs View permission for its section.</p>
+    </fieldset>
+    ${permissionMatrix(existing)}
   </fieldset>`;
 }
 
@@ -264,18 +287,42 @@ function editUser(ui, user) {
       ${passwordField}
       <div class="sp-field-wide">${checkbox('active', 'Active user', user?.active ?? true)}</div>
     </div>
-    ${permissionMatrix(user?.permissions)}
+    ${userPermissions(user)}
     <p class="muted sp-admin-permission-note" hidden>Administrators can access all sections and operations.</p>
     ${saveBar(user ? 'Save user' : 'Create user')}`;
   const { dialog, close } = ui.modal({ title: user ? 'Edit user' : 'Create user', content, wide: true });
   const role = content.elements.role;
   const active = content.elements.active;
   const password = content.elements.password;
-  const matrix = content.querySelector('.sp-permissions');
+  const userPermissionsField = content.querySelector('.sp-user-permissions');
+  const selectPages = userPermissionsField.querySelector('[data-select-pages]');
+  const selectPermissions = userPermissionsField.querySelector('[data-select-permissions]');
+  const pageChecks = [...userPermissionsField.querySelectorAll('.sp-section-options input[type="checkbox"]')];
+  const actionChecks = [...userPermissionsField.querySelectorAll('td input[type="checkbox"]')];
+  const syncSelectAll = () => {
+    for (const [selectAll, checks] of [[selectPages, pageChecks], [selectPermissions, actionChecks]]) {
+      selectAll.checked = checks.every(input => input.checked);
+      selectAll.indeterminate = !selectAll.checked && checks.some(input => input.checked);
+    }
+  };
+  userPermissionsField.addEventListener('change', ({ target: input }) => {
+    if (input === selectPages) {
+      for (const page of pageChecks) page.checked = input.checked;
+      if (input.checked) {
+        for (const { id } of moduleSections) content.elements.namedItem(`${id}.view`).checked = true;
+      }
+    } else if (input === selectPermissions) {
+      for (const action of actionChecks) action.checked = input.checked;
+    } else if (input.checked && input.name.includes('.page.')) {
+      content.elements.namedItem(`${input.name.split('.')[0]}.view`).checked = true;
+    }
+    syncSelectAll();
+  });
+  syncSelectAll();
   const update = () => {
     const admin = role.value === 'Administrator';
-    matrix.hidden = admin;
-    matrix.disabled = admin;
+    userPermissionsField.hidden = admin;
+    userPermissionsField.disabled = admin;
     content.querySelector('.sp-admin-permission-note').hidden = !admin;
   };
   role.addEventListener('change', update);
@@ -293,6 +340,9 @@ function editUser(ui, user) {
     const permissions = Object.fromEntries(permissionSections.map(([section]) => [section,
       Object.fromEntries(permissionActions.map(([action]) => [action, values.has(`${section}.${action}`)])),
     ]));
+    for (const { id, children } of moduleSections) {
+      permissions[id].pages = children.filter(([page]) => values.has(`${id}.page.${page}`)).map(([page]) => page);
+    }
     const password = values.get('password');
     await ui.demo.saveUser({ id: user?.id, name: values.get('name').trim(), username: values.get('username').trim(),
       role: values.get('role'), active: values.has('active'), permissions, ...(password ? { password } : {}),

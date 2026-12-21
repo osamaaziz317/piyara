@@ -43,7 +43,7 @@ const detail = (ui, row) => plain(ui, row.reference || row.narration) + (row.ref
 
 function documentNumber(ui, row, section) {
   const text = code(ui, row.number);
-  return row.id && ui.demo.can(section)
+  return row.id && ui.demo.can(section, 'view', row.kind)
     ? `<button class="sp-text-link report-document-link" type="button" data-report-document="${ui.escape(row.id)}" data-report-kind="${row.kind}" data-report-section="${section}">${text}</button>`
     : text;
 }

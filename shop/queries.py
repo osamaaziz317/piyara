@@ -3,8 +3,8 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from .books import TITLES, ZERO, accounts, valid_date
-from .db import FINANCIAL, MASTERS, masters
-from .security import allowed, financial
+from .db import MASTERS, masters
+from .security import allowed, document_section, financial
 
 
 def today():
@@ -257,20 +257,23 @@ def salesman(conn, sid):
     }
 
 
-def master_list(conn, user, kind):
+def master_list(conn, user, kind, *, lookup=False):
     category = "parties" if kind in ("customers", "suppliers") else kind
     if category not in MASTERS:
         raise ValueError("Unknown record type.")
-    coding = allowed(user, "coding")
-    picker = category in ("parties", "cash", "banks", "items", "warehouses", "methods") and any(
-        allowed(user, s) for s in ("financial", "inventory")
-    )
-    if (
-        not coding
-        and not picker
-        and not (category in ("parties", "cash", "banks") and allowed(user, "accounting"))
-    ):
-        raise PermissionError("Record access denied.")
+    coding = allowed(user, "coding", page=category)
+    if not coding:
+        coding_grants = user.get("permissions", {}).get("coding", {})
+        if not lookup and isinstance(coding_grants.get("pages"), list):
+            raise PermissionError("Record access denied.")
+        coding_dependency = {"cities": "parties", "groups": "parties", "categories": "items", "units": "items"}
+        if not (
+            (category in ("parties", "cash", "banks", "items", "warehouses", "methods")
+             and any(allowed(user, section) for section in ("financial", "inventory")))
+            or (category in ("parties", "cash", "banks") and allowed(user, "accounting"))
+            or (category in coding_dependency and allowed(user, "coding", page=coding_dependency[category]))
+        ):
+            raise PermissionError("Record access denied.")
     m = masters(conn)
     net = balances(conn) if category in ("parties", "cash", "banks") and financial(user) else {}
     stock = stocks(conn) if category == "items" else {}
@@ -286,6 +289,8 @@ def master_list(conn, user, kind):
                 stock=stock.get((r["id"], False), {}).get("quantity", 0),
                 damagedStock=stock.get((r["id"], True), {}).get("quantity", 0),
             )
+            if lookup:
+                v["barcode"] = r.get("barcode")
         if category in ("parties", "cash", "banks"):
             city = cities.get(r.get("cityCode"), {})
             v.update(
@@ -304,7 +309,7 @@ def master_list(conn, user, kind):
 
 
 def can_salesman(user):
-    return allowed(user, "coding") and (
+    return allowed(user, "coding", page="salesmen") and (
         allowed(user, "financial") or allowed(user, "reports") or financial(user)
     )
 
@@ -318,13 +323,12 @@ def visible(doc, user):
     return d
 
 
+def document_kinds(user):
+    return [kind for kind in TITLES if allowed(user, document_section(kind), page=kind)]
+
+
 def browse(conn, user, query):
-    kinds = [
-        k
-        for k in TITLES
-        if allowed(user, "financial" if k in FINANCIAL else "inventory")
-        and (not query.get("kind") or query["kind"] == k)
-    ]
+    kinds = [kind for kind in document_kinds(user) if not query.get("kind") or query["kind"] == kind]
     if len(kinds) == 1:
         clauses = ["kind=%s"]
         args = [kinds[0]]
@@ -424,15 +428,12 @@ def dashboard(conn, user, b, requested=""):
         if r.get("active") and allowed(user, "inventory")
     ]
     recent = conn.execute(
-        "SELECT posted FROM document WHERE status='posted' ORDER BY day DESC,sequence DESC LIMIT 12"
+        "SELECT posted FROM document WHERE status='posted' AND kind=ANY(%s) ORDER BY day DESC,sequence DESC LIMIT 12",
+        (document_kinds(user),),
     )
     return dict(
         data,
         series=series,
-        activity=[
-            visible(r["posted"], user)
-            for r in recent
-            if allowed(user, "financial" if r["posted"]["kind"] in FINANCIAL else "inventory")
-        ],
+        activity=[visible(r["posted"], user) for r in recent],
         lowStock=sorted((r for r in low if r["stock"] <= r.get("minimumStock", 0)), key=lambda r: r["stock"]),
     )

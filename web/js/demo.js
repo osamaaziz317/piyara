@@ -4,20 +4,44 @@ export { MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH } from './credentials.js';
 
 let state;
 let lastTouch = 0;
+let sessionGeneration = 0;
 const cache = new Map();
 const pending = new Map();
 const headers = {'Content-Type': 'application/json', 'X-FM-Request': 'desktop'};
 
+export function clearSession() {
+  state = undefined;
+  lastTouch = 0;
+  sessionGeneration++;
+  cache.clear();
+  pending.clear();
+}
+
+function requestError(status, reply) {
+  if (status === 401 && state) state.session = null;
+  if (status === 423 && reply.license) {
+    window.dispatchEvent(new CustomEvent('fm:license-locked', {detail: reply.license}));
+  }
+  const error = new Error(reply.error || 'Database request failed.');
+  error.status = status;
+  return error;
+}
+
 async function send(payload) {
+  const generation = sessionGeneration;
   const response = await fetch('/api', {method: 'POST', headers, body: JSON.stringify(payload), cache: 'no-store'});
   const reply = await response.json();
-  if (!response.ok) {
-    if (response.status === 401 && state) state.session = null;
-    const error = new Error(reply.error || 'Database request failed.');
-    error.status = response.status;
-    throw error;
-  }
+  if (generation !== sessionGeneration) throw new Error('This request ended when access changed.');
+  if (!response.ok) throw requestError(response.status, reply);
   return reply;
+}
+
+export async function licenseStatus() {
+  return (await send({op: 'licenseStatus'})).value;
+}
+
+export async function activateLicense(code) {
+  return (await send({op: 'activateLicense', code})).value;
 }
 
 function install(next) {
@@ -46,7 +70,7 @@ function read(op, args, cached = true) {
   for (const [name,value] of Object.entries(headers)) request.setRequestHeader(name,value);
   request.send(JSON.stringify({op,args}));
   const reply = JSON.parse(request.responseText);
-  if (request.status !== 200) throw new Error(reply.error || 'Database request failed.');
+  if (request.status !== 200) throw requestError(request.status, reply);
   if (cached && reply.revision === state.revision) cache.set(key,reply.value);
   return reply.value;
 }
@@ -80,12 +104,13 @@ async function write(op,args,revision = state.revision) {
 
 export const demo = {
   clients: () => state.clients,
-  session: () => state.session,
+  session: () => state?.session,
   remembered: () => state.remembered,
   profile: () => state.profile,
   settings: () => state.settings,
   revision: () => state.revision,
-  can: (section, action = 'view') => Boolean(state.grants[section]?.includes(action)),
+  can: (section, action = 'view', page) => Boolean(state.grants[section]?.includes(action) &&
+    (!page || (state.pages?.[section]?.includes(page) ?? true))),
   canReport: id => state.reports.includes(id),
   canViewSalesmanPayments: () => state.salesmanAccess,
   async claimOwner(claim,password) { return install((await send({op:'claimOwner',claim,args:[password]})).value); },
@@ -102,7 +127,7 @@ export const demo = {
   browse: filters => read('browse',[filters],false),
   async browsePage(filters) { return (await send({op:'browse',args:[filters]})).value; },
 };
-for (const op of ['list','dashboard','stockFor','nextCode','nextNumber','paymentPayees','salesmanPayments',
+for (const op of ['list','lookup','dashboard','stockFor','nextCode','nextNumber','paymentPayees','salesmanPayments',
   'reportData','cashStatement','ledger','profit','trialBalance','overdue','snapshot','users','audit','loginHistory']) {
   demo[op] = (...args) => read(op,args,!['snapshot','audit','loginHistory'].includes(op));
 }
