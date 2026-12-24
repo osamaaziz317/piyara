@@ -123,47 +123,100 @@ function renderStatement(page, ui, filters) {
   const canPrint = ui.demo.can('reports', 'print');
   page.innerHTML = `<div class="cash-actions no-print">
     <button class="btn btn-secondary" type="button" data-cash-back>${ui.icon('arrow-left')} Filters</button>
-    ${canPrint ? `<button class="btn btn-print" type="button" data-cash-print>${ui.icon('printer')} Print</button>` : ''}
-  </div><div class="cash-preview"></div>`;
+    ${canPrint ? `<button class="btn btn-print" type="button" data-cash-print disabled>${ui.icon('printer')} Print</button>` : ''}
+  </div>
+  <p class="card report-notice no-print" role="status">Loading cash statement…</p>
+  <p class="inline-error report-error no-print" role="alert" hidden></p>
+  <div class="cash-preview" aria-busy="true"></div>`;
   const preview = page.querySelector('.cash-preview');
-  const paginateStatement = paginateView(preview, { label: 'Cash statement', selector: '.cash-sheet', pageSize: 1 });
-  let revision = ui.demo.revision();
-  const render = () => {
-    const printed = `${shortDate(ui.today())} ${time.format(new Date())}`;
-    preview.innerHTML = statementSheets(ui, ui.demo.reportData(report, filters), printed);
-    paginateStatement();
-  };
-  render();
-  const fontLoading = document.fonts.status === 'loading';
-  const fonts = document.fonts.ready.then(() => {
-    if (!fontLoading || !page.isConnected) return;
-    const focused = document.activeElement === preview.querySelector('h1');
-    render();
-    if (focused) {
+  const status = page.querySelector('[role="status"]');
+  const alert = page.querySelector('[role="alert"]');
+  const printButton = page.querySelector('[data-cash-print]');
+  let paginateStatement;
+  let revision;
+  let latestRequest = 0;
+
+  function paint(data, printed) {
+    const previousHeading = preview.querySelector('h1');
+    const focusHeading = document.activeElement === previousHeading ||
+      (!previousHeading && document.activeElement === document.body);
+    preview.innerHTML = statementSheets(ui, data, printed);
+    preview.hidden = false;
+    if (paginateStatement) {
+      preview.nextElementSibling.hidden = false;
+      paginateStatement();
+    } else {
+      paginateStatement = paginateView(preview, { label: 'Cash statement', selector: '.cash-sheet', pageSize: 1 });
+    }
+    if (focusHeading) {
       const heading = preview.querySelector('h1');
       heading.tabIndex = -1;
       heading.focus({ preventScroll: true });
     }
-  });
+  }
+
+  async function load(checkAccount = false) {
+    revision = ui.demo.revision();
+    const request = ++latestRequest;
+    const current = () => request === latestRequest && page.isConnected;
+    status.hidden = false;
+    alert.hidden = true;
+    preview.setAttribute('aria-busy', 'true');
+    if (printButton) printButton.disabled = true;
+    try {
+      if (checkAccount && filters.account) {
+        const { options } = await ui.demo.reportData(report);
+        if (!current()) return false;
+        if (revision !== ui.demo.revision()) return load(true);
+        if (!options.account.some(row => row.id === filters.account)) {
+          ui.go(route, { filters: { ...filters, account: '' } });
+          return false;
+        }
+      }
+      const data = await ui.demo.reportData(report, filters);
+      if (!current()) return false;
+      if (revision !== ui.demo.revision()) return load(true);
+      const printed = `${shortDate(ui.today())} ${time.format(new Date())}`;
+      paint(data, printed);
+      if (document.fonts.status === 'loading') {
+        await document.fonts.ready;
+        if (!current()) return false;
+        if (revision !== ui.demo.revision()) return load(true);
+        paint(data, printed);
+      }
+      if (printButton) printButton.disabled = false;
+      return true;
+    } catch (error) {
+      if (current()) {
+        alert.textContent = 'The cash statement could not be loaded.';
+        alert.hidden = false;
+        preview.hidden = true;
+        if (paginateStatement) preview.nextElementSibling.hidden = true;
+        console.error(error);
+      }
+      return false;
+    } finally {
+      if (current()) {
+        status.hidden = true;
+        preview.removeAttribute('aria-busy');
+      }
+    }
+  }
+
+  let pending = load();
   const back = () => ui.go(route, { filters });
   page.addEventListener('fm:show', () => {
-    const updated = ui.demo.revision();
-    if (revision === updated) return;
-    revision = updated;
-    if (filters.account && !ui.demo.reportData(report).options.account.some(row => row.id === filters.account)) {
-      ui.go(route, { filters: { ...filters, account: '' } });
-      return;
-    }
-    render();
+    if (revision !== ui.demo.revision()) pending = load(true);
   });
   const print = async () => {
-    await fonts;
-    if (page.isConnected && !page.closest('[hidden]') && ui.demo.can('reports', 'print') && ui.demo.canReport(report)) {
+    const requested = pending;
+    if (await requested && requested === pending && page.isConnected && !page.closest('[hidden]') &&
+        ui.demo.can('reports', 'print') && ui.demo.canReport(report)) {
       printRecord(preview.innerHTML);
     }
   };
   page.querySelector('[data-cash-back]').addEventListener('click', back);
-  page.querySelector('[data-cash-print]')?.addEventListener('click', print);
+  printButton?.addEventListener('click', print);
   preview.addEventListener('click', event => {
     const link = event.target.closest('[data-cash-document]');
     if (link) ui.go(link.dataset.cashRoute, { id: link.dataset.cashDocument, fresh: true });
@@ -184,14 +237,18 @@ export function renderCashStatement(ui) {
     return page;
   }
 
-  let accounts = ui.demo.reportData(report).options.account;
-  page.innerHTML = `<form class="card cash-filters no-print">
+  let accounts = [];
+  page.innerHTML = `<form class="card cash-filters no-print" aria-busy="true">
     <label class="field"><span>From date (DD-MM-YYYY)</span><input name="from" type="text" inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off" required></label>
     <label class="field"><span>To date (DD-MM-YYYY)</span><input name="to" type="text" inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off" required></label>
-    <label class="field"><span>Account</span><select name="account"></select></label>
+    <label class="field"><span>Account</span><select name="account" disabled></select></label>
     <label class="field"><span>Find an account</span><input name="account-search" type="search" placeholder="Name or account code" dir="auto" autocomplete="off"></label>
-  </form>`;
+  </form>
+  <p class="card report-notice no-print" role="status">Loading accounts…</p>
+  <p class="inline-error report-error no-print" role="alert" hidden></p>`;
   const form = page.querySelector('form');
+  const status = page.querySelector('[role="status"]');
+  const alert = page.querySelector('[role="alert"]');
   const { from, to, account, 'account-search': search } = form.elements;
   from.value = formatDateInput(filters.from ?? '');
   to.value = formatDateInput(filters.to ?? '');
@@ -202,6 +259,42 @@ export function renderCashStatement(ui) {
     const matches = accounts.filter(row => query.every(word => normalize(accountText(row)).includes(word)));
     account.innerHTML = options(ui, [['', 'All cash and bank accounts'], ...matches.map(row => [row.id, accountText(row)])], selected);
   }
+
+  let revision;
+  let latestRequest = 0;
+  let pending;
+  async function loadAccounts() {
+    revision = ui.demo.revision();
+    const request = ++latestRequest;
+    const current = () => request === latestRequest && page.isConnected;
+    form.setAttribute('aria-busy', 'true');
+    status.hidden = false;
+    alert.hidden = true;
+    try {
+      const { options } = await ui.demo.reportData(report);
+      if (!current()) return false;
+      if (revision !== ui.demo.revision()) return loadAccounts();
+      const selected = account.disabled ? filters.account ?? '' : account.value;
+      accounts = options.account;
+      updateOptions(selected);
+      account.disabled = false;
+      return true;
+    } catch (error) {
+      if (current()) {
+        alert.textContent = 'Cash and bank accounts could not be loaded.';
+        alert.hidden = false;
+        console.error(error);
+      }
+      return false;
+    } finally {
+      if (current()) {
+        status.hidden = true;
+        form.removeAttribute('aria-busy');
+      }
+    }
+  }
+
+  const refresh = () => { pending = loadAccounts(); };
 
   function validateDateRange(requireFrom = true, requireTo = true) {
     from.setCustomValidity('');
@@ -228,7 +321,8 @@ export function renderCashStatement(ui) {
     // Removing the focused field can dispatch a change event during navigation.
     queueMicrotask(async () => {
       try {
-        if (!page.isConnected || page.hidden) return;
+        const requested = pending;
+        if (!await requested || requested !== pending || !page.isConnected || page.hidden) return;
         const { fromDate, toDate, invalid } = validateDateRange();
         if (invalid) {
           invalid.reportValidity();
@@ -243,11 +337,12 @@ export function renderCashStatement(ui) {
 
   form.addEventListener('change', event => { if (event.target === account || event.target === to) open(); });
   form.addEventListener('submit', event => { event.preventDefault(); open(); });
-  form.addEventListener('keydown', event => {
+  form.addEventListener('keydown', async event => {
     if (event.key !== 'Enter' || event.isComposing) return;
     if (event.target === search) {
       event.preventDefault();
-      account.focus();
+      const requested = pending;
+      if (await requested && requested === pending && page.isConnected && document.activeElement === search) account.focus();
     } else if (event.target === from) {
       event.preventDefault();
       const { invalid } = validateDateRange(true, false);
@@ -258,19 +353,11 @@ export function renderCashStatement(ui) {
       open();
     }
   });
-  search.addEventListener('input', () => updateOptions(account.value));
-  updateOptions(filters.account ?? '');
-  const refresh = () => {
-    accounts = ui.demo.reportData(report).options.account;
-    updateOptions(account.value);
-  };
-  let revision = ui.demo.revision();
+  search.addEventListener('input', () => { if (!account.disabled) updateOptions(account.value); });
   page.addEventListener('fm:show', () => {
-    const updated = ui.demo.revision();
-    if (revision === updated) return;
-    revision = updated;
-    refresh();
+    if (revision !== ui.demo.revision()) refresh();
   });
   ui.setActions({ refresh, search: () => search.focus() });
+  refresh();
   return page;
 }

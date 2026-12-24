@@ -97,11 +97,13 @@ def overdue(conn):
     )
 
 
-def trial(conn, asof=None):
+def trial(conn, asof=None, *, catalog=None):
     net = balances(conn, asof)
     rows = []
     groups = defaultdict(lambda: {"debit": ZERO, "credit": ZERO})
-    for a in accounts(masters(conn)).values():
+    if catalog is None:
+        catalog = accounts(masters(conn))
+    for a in catalog.values():
         n = net.get(a["id"], 0)
         dr, cr = max(0, n), max(0, -n)
         rows.append(dict(a, debit=dr, credit=cr))
@@ -140,9 +142,11 @@ def profit(conn, start, end, year=""):
     )
 
 
-def ledger(conn, aid, period=None, detailed=True):
+def ledger(conn, aid, period=None, detailed=True, *, catalog=None, include_invoices=True):
     period = period or {}
-    acct = accounts(masters(conn)).get(aid)
+    if catalog is None:
+        catalog = accounts(masters(conn))
+    acct = catalog.get(aid)
     if not acct:
         raise ValueError("Select an account.")
     start = period.get("from") or None
@@ -191,7 +195,7 @@ def ledger(conn, aid, period=None, detailed=True):
             )
     for r in result:
         r["balance"] += opening
-    inv = invoices(conn, aid, end)
+    inv = invoices(conn, aid, end) if include_invoices else []
     return dict(
         account=acct,
         rows=result,
@@ -209,15 +213,20 @@ def ledger(conn, aid, period=None, detailed=True):
     )
 
 
-def cash_rows(conn, party=None):
-    m = masters(conn)
+def cash_rows(conn, party=None, *, account=None, kind=None, start=None, end=None, master_data=None):
+    m = master_data if master_data is not None else masters(conn)
     catalog = accounts(m)
     methods = {r["id"]: r for r in m["methods"]}
     rows = []
     for row in conn.execute(
         """SELECT d.id,d.kind,d.day,d.number,s.details FROM settlement s JOIN document d ON d.id=s.document_id
-        WHERE (%s::text IS NULL OR s.party=%s) ORDER BY d.day DESC,d.sequence DESC,s.position""",
-        (party, party),
+        WHERE (%(party)s::text IS NULL OR s.party=%(party)s)
+        AND (%(account)s::text IS NULL OR s.details->>'cashId'=%(account)s)
+        AND (%(kind)s::text IS NULL OR d.kind=%(kind)s)
+        AND (%(start)s::date IS NULL OR d.day>=%(start)s)
+        AND (%(end)s::date IS NULL OR d.day<=%(end)s)
+        ORDER BY d.day DESC,d.sequence DESC,s.position""",
+        {"party": party, "account": account, "kind": kind, "start": start, "end": end},
     ):
         l = row["details"]
         a = catalog[l["cashId"]]

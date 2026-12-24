@@ -2,7 +2,7 @@ import { printRecord } from './entry-ui.js';
 import { reportGroups } from './guides.js';
 import { kindLabels, label, reportTables } from './report-tables.js';
 import { renderCashStatement } from './cash-statement.js';
-import { paginateView } from './pagination.js';
+import { createPagination, EMPTY_PAGE_MESSAGE } from './pagination.js';
 import { formatDateInput, parseDateInput } from './ui.js';
 
 const filtersByReport = {
@@ -46,6 +46,7 @@ const reportPaginationLabels = {
   'cash-recovery': ['Receipt totals by account', 'Receipt details'],
   'sub-trial-balance': ['Group totals', 'Account balances'],
 };
+const reportPageSize = 12;
 
 function years(ui) {
   const profile = Number.parseInt(ui.demo.profile().financialYear, 10);
@@ -89,6 +90,28 @@ function reportHeader(ui, title, filters, landscape) {
     ${filters.length ? `<dl class="report-context">${filters.map(([name, value]) => `<div><dt>${label(ui, name)}</dt><dd>${label(ui, value)}</dd></div>`).join('')}</dl>` : ''}`;
 }
 
+function renderPreview(preview, ui, id, title, header, data) {
+  const tables = [];
+  const paginate = (count, renderRows) => {
+    tables.push({ count, renderRows });
+    return renderRows(0, reportPageSize);
+  };
+  preview.innerHTML = header + reportTables[id](ui, data, id === 'profit-loss' ? undefined : paginate) + '</article>';
+  const containers = preview.querySelectorAll('.report-table-wrap');
+  tables.forEach(({ count, renderRows }, index) => {
+    const container = containers[index];
+    const body = container.querySelector('tbody');
+    const pages = Math.ceil(count / reportPageSize);
+    const pagination = createPagination(reportPaginationLabels[id]?.[index] ?? title, page => {
+      const first = page * reportPageSize;
+      body.innerHTML = renderRows(first, first + reportPageSize);
+      pagination.update(page, pages, { detail: page > 0 && first >= count ? EMPTY_PAGE_MESSAGE : '' });
+    });
+    container.after(pagination.root);
+    pagination.update(0, pages);
+  });
+}
+
 function workspace(ui, host, entry, state) {
   const [id, ...title] = entry;
   if (!ui.demo.canReport(id)) {
@@ -100,16 +123,20 @@ function workspace(ui, host, entry, state) {
   const printPermission = ui.demo.can('reports', 'print');
   host.innerHTML = `<div class="card report-toolbar">
     <div class="report-filters">${keys.map(key => field(ui, key)).join('')}</div>
-    ${printPermission ? `<button type="button" class="btn btn-print report-print" data-print-report>${ui.icon('printer', 16)}<span>${label(ui, ['Print / PDF', 'پرنٹ / پی ڈی ایف'])}</span><kbd>F7</kbd></button>` : ''}
+    ${printPermission ? `<button type="button" class="btn btn-print report-print" data-print-report disabled>${ui.icon('printer', 16)}<span>${label(ui, ['Print / PDF', 'پرنٹ / پی ڈی ایف'])}</span><kbd>F7</kbd></button>` : ''}
   </div>
+  <p class="card report-notice" role="status" hidden>${label(ui, ['Loading report…', 'رپورٹ لوڈ ہو رہی ہے۔'])}</p>
   <p class="inline-error report-error" role="alert" hidden></p>
-  <div class="card report-preview" data-report-preview></div>`;
+  <div class="card report-preview" data-report-preview hidden></div>`;
   const controls = Object.fromEntries([...host.querySelectorAll('[name]')].map(control => [control.name, control]));
   const preview = host.querySelector('[data-report-preview]');
+  const loading = host.querySelector('[role="status"]');
   const alert = host.querySelector('.report-error');
   const print = host.querySelector('[data-print-report]');
-  let renderedRevision;
-  let renderedDate;
+  let requestNumber = 0;
+  let requestedRevision;
+  let requestedDate;
+  let renderedReport;
   const staticChoices = {};
   if (controls.kind) staticChoices.kind = kindsByReport[id].map(value => ({ id: value, name: kindLabels[value][0], urdu: kindLabels[value][1] }));
   if (controls.year) staticChoices.year = years(ui);
@@ -128,15 +155,21 @@ function workspace(ui, host, entry, state) {
     else if (staticChoices[key]) setOptions(ui, control, selections(key, staticChoices[key]), defaults[key]);
   }
 
-  function update(params = read()) {
+  async function update(params = read()) {
+    const request = ++requestNumber;
+    const revision = ui.demo.revision();
+    requestedRevision = revision;
+    requestedDate = ui.today();
+    renderedReport = undefined;
     alert.hidden = true;
+    loading.hidden = true;
+    preview.hidden = true;
+    if (print) print.disabled = true;
     const invalidDate = ['from', 'to'].find(key => params[key]?.startsWith('invalid:'));
     if (invalidDate) {
       alert.innerHTML = label(ui, [`Enter a valid ${invalidDate === 'from' ? 'From' : 'To'} date as DD-MM-YYYY or six-digit DDMMYY.`,
         `درست ${invalidDate === 'from' ? 'ابتدائی' : 'آخری'} تاریخ DD-MM-YYYY یا چھ ہندسوں کی DDMMYY صورت میں درج کریں۔`]);
       alert.hidden = false;
-      preview.hidden = true;
-      if (print) print.disabled = true;
       return;
     }
     if (keys.includes('asOf') && !params.to) {
@@ -147,17 +180,22 @@ function workspace(ui, host, entry, state) {
     if (params.from && params.to && params.from > params.to) {
       alert.hidden = false;
       alert.innerHTML = label(ui, ['From date must be on or before To date.', 'ابتدائی تاریخ آخری تاریخ کے بعد نہیں ہو سکتی۔']);
-      preview.hidden = true;
-      if (print) print.disabled = true;
       return;
     }
+    const isCurrent = () => request === requestNumber && preview.isConnected;
+    loading.hidden = false;
     try {
-      const data = ui.demo.reportData(id, params);
+      const data = await ui.demo.reportData(id, params);
+      if (!isCurrent()) return;
+      if (revision !== ui.demo.revision()) return update(params);
       const choices = { ...staticChoices, ...data.options };
+      const current = { ...params };
       for (const [key, rows] of Object.entries(data.options || {})) {
-        if (controls[key]) setOptions(ui, controls[key], selections(key, rows), data.selected[key]);
+        const control = controls[key];
+        if (!control) continue;
+        setOptions(ui, control, selections(key, rows), data.selected[key]);
+        current[key] = control.value;
       }
-      const current = read();
       state.set(id, current);
       const values = keys.flatMap(key => {
         const value = current[key === 'asOf' ? 'to' : key];
@@ -167,37 +205,31 @@ function workspace(ui, host, entry, state) {
         return [[filterLabels[key], option ? [option.name, option.urdu] : [value]]];
       });
       if (controls.from && !current.from && !current.to) values.unshift([['Period', 'مدت'], ['All dates', 'تمام تاریخیں']]);
-      preview.innerHTML = reportHeader(ui, title, values, wideReports.has(id)) + reportTables[id](ui, data) + '</article>';
-      if (id !== 'profit-loss') {
-        Array.from(preview.querySelectorAll('.report-table-wrap')).forEach((container, index) => {
-          paginateView(container, {
-            label: reportPaginationLabels[id]?.[index] ?? title[0],
-            selector: 'tbody > tr:not(:has(.report-empty))',
-          });
-        });
-      }
-      renderedRevision = ui.demo.revision();
-      renderedDate = ui.today();
+      const header = reportHeader(ui, title, values, wideReports.has(id));
+      renderPreview(preview, ui, id, title[0], header, data);
+      renderedReport = { header, data };
       preview.hidden = false;
       if (print) print.disabled = false;
     } catch (error) {
+      if (!isCurrent()) return;
       alert.innerHTML = label(ui, ['The report could not be loaded.', 'رپورٹ نہیں کھولی جا سکی۔']);
       alert.hidden = false;
-      preview.hidden = true;
-      if (print) print.disabled = true;
       console.error(error);
+    } finally {
+      if (isCurrent()) loading.hidden = true;
     }
   }
 
   const printSheet = () => {
-    if (preview.hidden || !preview.firstElementChild || !ui.demo.can('reports', 'print') || !ui.demo.canReport(id)) return;
+    if (!renderedReport || !ui.demo.can('reports', 'print') || !ui.demo.canReport(id)) return;
+    const { header, data } = renderedReport;
     const previous = document.title;
     const printedTitle = `${ui.demo.profile().name} - ${title[0]}`;
     document.title = printedTitle;
     window.addEventListener('afterprint', () => {
       if (document.title === printedTitle) document.title = previous;
     }, { once: true });
-    printRecord(preview.firstElementChild.outerHTML);
+    printRecord(header + reportTables[id](ui, data) + '</article>');
   };
   if (id === 'item-ledger') {
     preview.addEventListener('click', event => {
@@ -230,7 +262,7 @@ function workspace(ui, host, entry, state) {
   update();
   return {
     refresh: () => {
-      if (renderedRevision !== ui.demo.revision() || renderedDate !== ui.today()) update();
+      if (requestedRevision !== ui.demo.revision() || requestedDate !== ui.today()) update();
     },
   };
 }

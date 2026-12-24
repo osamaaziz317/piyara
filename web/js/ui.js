@@ -80,10 +80,16 @@ export function escape(value) {
   }[character]));
 }
 
+let moneyFormat;
+
 export function money(value, currency = 'PKR', precision = 2) {
-  return new Intl.NumberFormat('en-PK', {
-    style: 'currency', currency, currencyDisplay: 'code', minimumFractionDigits: precision, maximumFractionDigits: precision
-  }).format(Number(value) || 0);
+  if (moneyFormat?.currency !== currency || moneyFormat?.precision !== precision) {
+    const formatter = new Intl.NumberFormat('en-PK', {
+      style: 'currency', currency, currencyDisplay: 'code', minimumFractionDigits: precision, maximumFractionDigits: precision
+    });
+    moneyFormat = { currency, precision, formatter };
+  }
+  return moneyFormat.formatter.format(Number(value) || 0);
 }
 
 export function negativeMoney(ui, value) {
@@ -118,13 +124,15 @@ export function today() {
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
-export function date(value, options = {}) {
+const dateOptions = { timeZone: 'Asia/Karachi', day: '2-digit', month: '2-digit', year: 'numeric' };
+const dateFormat = new Intl.DateTimeFormat('en-GB', dateOptions);
+
+export function date(value, options) {
   if (!value) return '—';
   const valueDate = value instanceof Date ? value : new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00+05:00` : value);
   if (Number.isNaN(valueDate.valueOf())) return '—';
-  return new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Karachi', day: '2-digit', month: '2-digit', year: 'numeric', ...options
-  }).format(valueDate).replace(/\//g, '-');
+  const formatter = options ? new Intl.DateTimeFormat('en-GB', { ...dateOptions, ...options }) : dateFormat;
+  return formatter.format(valueDate).replace(/\//g, '-');
 }
 
 export function formatDateInput(value) {

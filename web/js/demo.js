@@ -18,7 +18,11 @@ export function clearSession() {
 }
 
 function requestError(status, reply) {
-  if (status === 401 && state) state.session = null;
+  if (status === 401 && state?.session) {
+    state.session = null;
+    sessionGeneration++;
+    cache.clear();
+  }
   if (status === 423 && reply.license) {
     window.dispatchEvent(new CustomEvent('fm:license-locked', {detail: reply.license}));
   }
@@ -45,7 +49,9 @@ export async function activateLicense(code) {
 }
 
 function install(next) {
-  if (state?.revision !== next.revision || state?.session?.id !== next.session?.id) cache.clear();
+  const sessionChanged = state?.session?.id !== next.session?.id;
+  if (sessionChanged) sessionGeneration++;
+  if (sessionChanged || state?.revision !== next.revision) cache.clear();
   state = next;
   return state.session;
 }
@@ -60,8 +66,7 @@ export async function refreshSession(poll = false) {
   if (before === state) install(reply.value);
 }
 
-// Existing renderers consume values synchronously. Cache repeated lookups in memory
-// for one database revision. Writes and the session heartbeat use fetch.
+// Cache repeated lookups in memory for one database revision.
 function read(op, args, cached = true) {
   const key = JSON.stringify([op, args]);
   if (cached && cache.has(key)) return cache.get(key);
@@ -73,6 +78,22 @@ function read(op, args, cached = true) {
   if (request.status !== 200) throw requestError(request.status, reply);
   if (cached && reply.revision === state.revision) cache.set(key,reply.value);
   return reply.value;
+}
+
+function readReport(...args) {
+  const key = JSON.stringify(['reportData', args]);
+  if (cache.has(key)) return cache.get(key);
+  const revision = state.revision;
+  const discard = () => { if (cache.get(key) === request) cache.delete(key); };
+  const request = send({op: 'reportData', args}).then(reply => {
+    if (reply.revision !== revision) discard();
+    return reply.value;
+  }, error => {
+    discard();
+    throw error;
+  });
+  cache.set(key, request);
+  return request;
 }
 
 async function write(op,args,revision = state.revision) {
@@ -126,9 +147,10 @@ export const demo = {
   },
   browse: filters => read('browse',[filters],false),
   async browsePage(filters) { return (await send({op:'browse',args:[filters]})).value; },
+  reportData: readReport,
 };
 for (const op of ['list','lookup','dashboard','stockFor','nextCode','nextNumber','paymentPayees','salesmanPayments',
-  'reportData','cashStatement','ledger','profit','trialBalance','overdue','snapshot','users','audit','loginHistory']) {
+  'cashStatement','ledger','profit','trialBalance','overdue','snapshot','users','audit','loginHistory']) {
   demo[op] = (...args) => read(op,args,!['snapshot','audit','loginHistory'].includes(op));
 }
 for (const op of ['saveMaster','removeMaster','saveDocument','cancelDocument','restore','saveSettings','saveProfile','saveUser','changePassword']) {
