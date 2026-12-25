@@ -1,3 +1,7 @@
+/*
+!/.gitignore
+!/developer_portal/
+
 __pycache__/
 *.py[cod]
 .pytest_cache/
