@@ -1,3 +1,7 @@
+/*
+!/.gitignore
+!/developer_portal/
+
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -16,3 +20,6 @@ exports/
 *.db-shm
 *.db-journal
 BT-270926.EXE
+FM-Backup-*.json
+*.dump
+database.dsn

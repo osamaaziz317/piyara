@@ -1,0 +1,9 @@
+*
+!requirements.txt
+!portal/
+!portal/**
+!templates/
+!templates/**
+!static/
+!static/**
+**/__pycache__/
