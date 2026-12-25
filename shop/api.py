@@ -124,6 +124,10 @@ def read(conn, b, u, op, args):
     security.require(u, "setup")
     if op == "snapshot":
         return snapshot(conn, b)
+    if op == "backupInfo":
+        from .backups import backup_info
+
+        return backup_info(conn)
     if op == "users":
         return [
             dict(r["details"], needsPassword=r["needs"])
@@ -251,6 +255,7 @@ def request(payload, token):
                 "saveSettings",
                 "saveUser",
                 "snapshot",
+                "backupInfo",
                 "audit",
                 "loginHistory",
                 "users",

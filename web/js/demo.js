@@ -153,6 +153,7 @@ for (const op of ['list','lookup','dashboard','stockFor','nextCode','nextNumber'
   'cashStatement','ledger','profit','trialBalance','overdue','snapshot','users','audit','loginHistory']) {
   demo[op] = (...args) => read(op,args,!['snapshot','audit','loginHistory'].includes(op));
 }
+demo.backupInfo = () => read('backupInfo', [], false);
 for (const op of ['saveMaster','removeMaster','saveDocument','cancelDocument','restore','saveSettings','saveProfile','saveUser','changePassword']) {
   demo[op] = (...args) => write(op,args);
 }

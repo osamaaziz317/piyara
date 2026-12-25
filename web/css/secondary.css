@@ -72,6 +72,7 @@
 .sp-help-layout,
 .sp-backup-layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(290px, 1fr); align-items: start; gap: 16px; }
 .sp-backup-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
+.sp-backup-details { overflow-wrap: anywhere; }
 .sp-help-panel .sp-panel-heading { border-bottom: 1px solid var(--sp-line); }
 .sp-help-panel .sp-panel-heading p[dir="rtl"] { width: max-content; max-width: 100%; }
 .sp-help-topic { border-bottom: 1px solid var(--sp-line); }

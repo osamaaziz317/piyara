@@ -171,11 +171,13 @@ def control_windows_browser(process_id, action, size=None):
 
 
 class PrototypeServer(ThreadingHTTPServer):
-    daemon_threads = True
     browser_pid = None
 
     def __init__(self, port, desktop_window, license_client=None):
         super().__init__((ADDRESS, port), PrototypeHandler)
+        # Join pending desktop requests before taking the closing snapshot.
+        self.daemon_threads = not desktop_window
+        self.workspace_opened = False
         self.host_header = f"{ADDRESS}:{self.server_port}"
         self.origin = f"http://{self.host_header}"
         self.window_token = secrets.token_urlsafe(24) if desktop_window and sys.platform == "win32" else ""
@@ -194,6 +196,8 @@ class PrototypeServer(ThreadingHTTPServer):
                 ):
                     raise PermissionError("Open the desktop launcher to set the first owner password.")
             result, status, cookie = api.request(payload, token)
+            if op in ("bootstrap", "claimOwner", "signIn") and status == 200 and result["value"].get("session"):
+                self.workspace_opened = True
             if op == "claimOwner" and status == 200:
                 self.owner_setup = None
             return result, status, cookie
@@ -232,6 +236,9 @@ class PrototypeServer(ThreadingHTTPServer):
 
 class PrototypeHandler(BaseHTTPRequestHandler):
     """Serve only the embedded frontend and the optional native window controls."""
+
+    # Idle browser preconnections must not hold the desktop open indefinitely.
+    timeout = 10
 
     def log_message(self, _format, *args):
         pass
@@ -517,7 +524,7 @@ def main(parser_class=argparse.ArgumentParser):
     except OSError as error:
         parser.exit(1, f"Could not start FM Solutions on port {args.port}. {error}\n")
 
-    with server, ExitStack() as cleanup:
+    with ExitStack() as cleanup, server:
         if license_client:
             cleanup.callback(license_client.stop)
             license_client.start(wait_for_check=True)
@@ -570,6 +577,11 @@ def main(parser_class=argparse.ArgumentParser):
         finally:
             server.shutdown()
             service.join()
+
+    if server.workspace_opened:
+        from shop.backups import backup_on_close
+
+        backup_on_close()
 
 
 if __name__ == "__main__":

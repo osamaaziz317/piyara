@@ -543,19 +543,29 @@ function renderSecurity(ui) {
 function renderBackups(ui) {
   const page = secondaryPage(ui, 'Backup and restore', 'Download a copy of this business’s workspace or restore a saved copy.');
   const settings = ui.demo.settings();
+  const automatic = ui.demo.backupInfo();
+  const backupDetails = automatic.error
+    ? `<p class="inline-error" role="alert">${ui.escape(automatic.error)}</p>`
+    : `<div class="sp-stack sp-backup-details">
+        <p>Closing the desktop app after sign-in saves a JSON backup. The latest ${automatic.limit} copies are kept for this business.</p>
+        <label class="field">Backup folder<input readonly data-backup-folder value="${ui.escape(automatic.directory)}"></label>
+        <p class="muted">${automatic.latest ? 'Latest backup · ' + ui.escape(automatic.latest) : 'Your first backup will be saved when you close the app.'}</p>
+      </div>`;
   page.insertAdjacentHTML('beforeend', `
+    ${formPanel('Automatic backups on close', backupDetails)}
     <div class="sp-backup-layout">
       ${formPanel('Create a backup', `<div class="sp-stack"><p class="muted">The backup includes this client’s saved master data, transactions and settings.</p><div><button class="btn btn-primary" type="button" data-backup-download>${ui.icon('download')} Download backup</button></div></div>`)}
       ${formPanel('Restore from a file', `<div class="sp-stack"><p class="muted">Restoring replaces this client’s current workspace.</p><label class="field"><span>Backup file</span><input type="file" name="backup" accept=".json,application/json"></label><div><button class="btn btn-secondary" type="button" data-backup-restore disabled>Restore backup</button></div><p class="inline-error" data-restore-error role="alert" hidden></p></div>`)}
     </div>
     <form class="sp-stack sp-setup-form">
-      ${formPanel('Backup schedule', `<div class="form-grid sp-form-grid">
+      ${formPanel('Additional backup schedule', `<div class="form-grid sp-form-grid">
         ${selectField(ui, 'backupSchedule', 'Frequency', [['off', 'Off'], ['daily', 'Daily'], ['weekly', 'Weekly']], settings.backupSchedule ?? 'off')}
         ${textField(ui, 'backupTime', 'Time (Pakistan)', settings.backupTime ?? '18:00', 'type="time" required')}
-      </div>`, 'Save a preference for future scheduled backups.')}
+      </div>`, 'These preferences are for future scheduled backups. Backups on close are always enabled.')}
       ${saveBar('Save schedule')}
     </form>`);
   const input = page.querySelector('[name=backup]');
+  page.querySelector('[data-backup-folder]')?.addEventListener('click', event => event.target.select());
   const restore = page.querySelector('[data-backup-restore]');
   const error = page.querySelector('[data-restore-error]');
   input.addEventListener('change', () => { restore.disabled = !input.files.length; error.hidden = true; });
@@ -584,7 +594,10 @@ function renderBackups(ui) {
       let data;
       try { data = JSON.parse(await file.text()); }
       catch { throw new Error('Choose a valid FM Solutions JSON backup.'); }
-      if (!(await ui.confirm('Replace this client’s current workspace with the selected backup?', { title: 'Restore backup', confirmLabel: 'Restore', danger: true }))) return;
+      const name = data?.data?.profile?.name;
+      if (typeof name !== 'string') throw new Error('Choose a valid FM Solutions JSON backup.');
+      const prompt = `Replace the books of “${ui.demo.profile().name}” with the backup of “${name}”? Current users and passwords will be kept.`;
+      if (!(await ui.confirm(prompt, { title: 'Restore backup', confirmLabel: 'Restore', danger: true }))) return;
       await ui.demo.restore(data);
       complete(ui, 'Workspace restored from backup.');
     } catch (failure) {

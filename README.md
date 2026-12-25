@@ -48,7 +48,9 @@ The preview exercises the import in a transaction and rolls it back. Import acce
 
 ### Back up and recover
 
-**Setup → Backup and restore** exports one business as JSON. Restoring replaces its books in a single transaction and preserves current sign-ins and user credentials. The schedule fields store preferences. For a complete database backup, including staff access, use the PostgreSQL tools with your configured connection details:
+Closing the desktop app after opening a workspace saves a JSON backup in **Documents → FM Solutions Backups**, in a separate folder for each installation. The app keeps the latest 30 automatic copies. **Setup → Backup and restore** shows the folder and latest filename, and lets you download a manual copy or restore a JSON file after reinstallation. Restoring replaces the business books in a single transaction and preserves the current sign-ins and user credentials. The daily and weekly schedule fields store preferences.
+
+For a complete database backup including staff access, use the PostgreSQL tools with your configured connection details.
 
 ```sh
 pg_dump --format=custom --file=fm-solutions.dump --dbname=fm_solutions
