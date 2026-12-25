@@ -105,7 +105,7 @@ function renderProfile(ui) {
       ${textField(ui, 'owner', 'Owner name', profile.owner, 'required maxlength="100" autocomplete="name"')}
       ${textField(ui, 'phone', 'Phone number', profile.phone, 'type="tel" maxlength="40" autocomplete="tel"')}
       ${textField(ui, 'country', 'Country', profile.country, 'required maxlength="60" autocomplete="country-name"')}
-      ${textField(ui, 'city', 'City', profile.city, 'required maxlength="60" autocomplete="address-level2"')}
+      ${textField(ui, 'city', 'City', profile.city, 'maxlength="60" autocomplete="address-level2"')}
       <label class="field sp-field-wide"><span>Business address</span><textarea name="address" rows="2" maxlength="360" dir="auto">${ui.escape(profile.address)}</textarea></label>
       ${textField(ui, 'financialYear', 'Financial year', profile.financialYear, 'required maxlength="9" placeholder="2026–2027" pattern="[0-9]{4}(?:-|–)[0-9]{4}" title="Enter a range such as 2026–2027"')}
       <div class="sp-profile-id"><span>Client identification</span><strong class="sp-code">${ui.escape(profile.id)}</strong></div>

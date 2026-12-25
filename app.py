@@ -207,7 +207,7 @@ class PrototypeServer(ThreadingHTTPServer):
             from shop.licensing import LicenseError
 
             portal_url = payload.get("portalUrl")
-            if not isinstance(portal_url, str) or not 1 <= len(portal_url) <= 2048:
+            if portal_url is not None and (not isinstance(portal_url, str) or not 1 <= len(portal_url) <= 2048):
                 return {"error": "Enter the developer portal address."}, HTTPStatus.BAD_REQUEST, None
             try:
                 status = client.activate(payload.get("code"), portal_url=portal_url)
@@ -495,14 +495,15 @@ def main(parser_class=argparse.ArgumentParser):
                         session_conn.execute("DELETE FROM sessions")
 
                 license_settings = read_license_config(license_config, allow_insecure_loopback=allow_loopback)
+                portal_url = license_settings.get("portal_url")
                 license_client = LicenseClient(
-                    portal_url=license_settings.get("portal_url"),
+                    portal_url=portal_url,
                     public_key=license_settings["public_key"],
                     installation_id=identity,
                     state_path=config_dir() / "licenses" / f"{identity}.bin",
                     on_lock=invalidate_sessions,
                     allow_insecure_loopback=allow_loopback,
-                    allow_portal_selection=True,
+                    allow_portal_selection=portal_url is None,
                 )
     except (ValueError, KeyError, TypeError, OSError, psycopg.Error) as error:
         parser.exit(1, f"Could not open FM Solutions books. {error}\n")

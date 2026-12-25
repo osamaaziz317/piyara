@@ -6,10 +6,12 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from app import PrototypeServer
 from shop.licensing import CredentialRejected, LicenseClient, LicenseError, OFFLINE_SECONDS, read_license_config
 
 
@@ -61,6 +63,7 @@ class DesktopLicenseTests(unittest.TestCase):
             return self.client(portal_url=None, allow_portal_selection=True)
 
         first = client()
+        self.assertTrue(first.status()["requires_portal_url"])
         with self.assertRaises(LicenseError):
             first.activate("code", portal_url="http://portal.example.com")
         self.assertFalse(self.calls)
@@ -79,6 +82,23 @@ class DesktopLicenseTests(unittest.TestCase):
         restarted._heartbeat()
         self.assertEqual(self.calls[-1][0], "/api/v1/heartbeat")
         self.assertEqual(self.calls[-1][2], new_token)
+
+    def test_desktop_uses_the_configured_portal_with_only_an_activation_code(self):
+        desktop = SimpleNamespace(license_client=self.client())
+        status, result, _ = PrototypeServer.request(desktop, {"op": "licenseStatus"}, None)
+        self.assertEqual(result, 200)
+        self.assertFalse(status["value"]["requires_portal_url"])
+
+        _, result, _ = PrototypeServer.request(desktop, {
+            "op": "activateLicense", "code": "code", "portalUrl": "https://other.example.com",
+        }, None)
+        self.assertEqual(result, 409)
+        self.assertFalse(self.calls)
+
+        status, result, _ = PrototypeServer.request(desktop, {"op": "activateLicense", "code": "code"}, None)
+        self.assertEqual(result, 200)
+        self.assertEqual(status["value"]["state"], "enabled")
+        self.assertEqual(self.calls[0][0], "/api/v1/activate")
 
     def advance(self, seconds):
         self.now += seconds

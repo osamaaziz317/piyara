@@ -281,7 +281,10 @@ class LicenseClient:
         if state == "enabled" and (self._wipe_pending or self._storage_error):
             state = "verification_required"
         self._was_enabled = state == "enabled"
-        return {"state": state, "expires_at": expires, "offline": not self._online}
+        status = {"state": state, "expires_at": expires, "offline": not self._online}
+        if state == "activation_required":
+            status["requires_portal_url"] = self._allow_portal_selection
+        return status
 
     def status(self):
         with self._lock:

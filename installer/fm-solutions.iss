@@ -20,6 +20,7 @@ DisableDirPage=yes
 UsePreviousAppDir=no
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\app\FM Solutions.exe
+SetupIconFile={#Payload}\app\_internal\web\assets\fm.ico
 OutputBaseFilename=FM Solutions Setup
 #endif
 AppVersion={#BuildVersion}

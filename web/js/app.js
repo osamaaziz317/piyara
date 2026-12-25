@@ -822,8 +822,9 @@ setInterval(() => {
 function renderFirstOwner(claim) {
   const view = element('main','login-view',`
     <section class="login-form-side">
+      ${mark()}
       <h1>Set your shop owner password</h1>
-      <p>Your FM Solutions books are ready. Choose the password you will use to manage the shop.</p>
+      <p>Choose an owner password to open your books and enter your business details.</p>
       <form class="login-form">
         <label class="field">Owner password<input required type="password" name="password" minlength="8" maxlength="256" autocomplete="new-password"></label>
         <label class="field">Confirm password<input required type="password" name="confirm" autocomplete="new-password"></label>
@@ -842,7 +843,7 @@ function renderFirstOwner(claim) {
       const session = await demo.claimOwner(claim,form.password.value);
       if (!form.isConnected) return;
       history.replaceState(null,'',location.pathname);
-      renderShell();
+      renderShell('setup.profile');
       toast('Owner sign-in: '+session.username);
       resizeDesktopWindow({action:'maximize'}).catch(error => toast(error.message,'error'));
     } catch (error) { form.querySelector('[role=alert]').textContent = error.message; }
@@ -857,7 +858,7 @@ offlineNotice.hidden = true;
 offlineNotice.setAttribute('role', 'status');
 app.after(offlineNotice);
 
-function showRestrictedAccess({state}) {
+function showRestrictedAccess({state, requires_portal_url: requiresPortalUrl}) {
   if (displayedAccess === state) return;
   displayedAccess = state;
   clearSession();
@@ -878,9 +879,9 @@ function showRestrictedAccess({state}) {
       <p>${instructions}</p>
       ${activating ? `
         <form class="login-form">
-          <label class="field">Developer portal URL
-            <input name="portalUrl" type="url" required maxlength="2048" placeholder="https://licenses.example.com" autocomplete="url" spellcheck="false">
-          </label>
+          ${requiresPortalUrl ? `<label class="field">Developer portal URL
+            <input name="portalUrl" type="url" required maxlength="2048" autocomplete="url" spellcheck="false">
+          </label>` : ''}
           <label class="field">Activation code
             <input name="code" required maxlength="128" autocomplete="off" spellcheck="false">
           </label>
@@ -896,14 +897,15 @@ function showRestrictedAccess({state}) {
   const form = view.querySelector('form');
   const button = form.querySelector('button');
   const error = form.querySelector('[role="alert"]');
-  form.elements.portalUrl.focus();
+  const portalUrl = form.elements.portalUrl;
+  (portalUrl ?? form.elements.code).focus();
   form.onsubmit = async event => {
     event.preventDefault();
     if (button.disabled) return;
     button.disabled = true;
     error.hidden = true;
     try {
-      await activateLicense(form.elements.code.value.trim(), form.elements.portalUrl.value.trim());
+      await activateLicense(form.elements.code.value.trim(), portalUrl?.value.trim());
       await refreshDesktop();
     } catch (failure) {
       error.textContent = failure.message;
