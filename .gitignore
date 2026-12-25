@@ -19,3 +19,4 @@ BT-270926.EXE
 FM-Backup-*.json
 *.dump
 database.dsn
+tests/*

@@ -34,16 +34,16 @@ Last seen records the time the portal last received an authenticated heartbeat. 
 5. The desktop acknowledges the applied version and state in an immediate follow-up heartbeat. The portal shows “Lock pending” or “Unlock pending” until the acknowledgement matches the requested version. A closed desktop checks again when it opens.
 6. On reactivation the desktop returns to sign-in. The shop’s database, owner password and saved transactions remain available.
 
-## 24-hour offline access
+## Seven days of offline access
 
-First activation requires internet access. For every verified enabled activation or heartbeat, the portal sets `expires_at` to its UTC issue time plus 24 hours. The desktop saves that signed decision locally. A successful enabled heartbeat renews the allowance even when the access version stays the same.
+First activation requires internet access. For every verified enabled activation or heartbeat, the portal sets `expires_at` to its UTC issue time plus seven days. The desktop saves that signed decision locally. A successful enabled heartbeat renews the allowance even when the access version stays the same.
 
 - **During an outage**, allow work until the saved deadline, show the time remaining and keep retrying. A failed check, restart or reinstall cannot extend the deadline.
 - **At expiry**, lock the desktop and block business requests even if the app stayed open. Resume at sign-in after a fresh verified enabled decision.
 - **If the developer disables an offline client**, show “Lock pending”. The desktop locks on the first verified disabled response or when the saved allowance expires, whichever comes first.
 - **After a confirmed suspension**, keep access locked across outages and restarts. Only a newer verified enabled version can unlock it.
 
-For example, an enabled check at 10 am on Monday permits offline work until 10 am on Tuesday. If the developer disables access at noon on Monday and the PC reconnects at 2 pm, the next successful check applies the lock then.
+For example, an enabled check at 10 am on Monday permits offline work until 10 am the following Monday. If the developer disables access at noon on Monday and the PC reconnects at 2 pm, the next successful check applies the lock then.
 
 ## Implementation order
 
@@ -60,7 +60,7 @@ For example, an enabled check at 10 am on Monday permits offline work until 10 a
 - Activate two installations with the same username. Disable one and verify that the other can still sign in and save work.
 - Disable during a session. Verify the portal shows pending until acknowledgement, the lock screen appears, and direct local API requests cannot read or modify shop data.
 - Re-enable while the lock screen is open and verify that a fresh sign-in works. Repeat with the desktop closed and reopened.
-- With a controlled clock, verify access just before the 24-hour deadline and a lock exactly at expiry. Restart halfway through and verify only 12 hours remain. Verify that a fresh enabled heartbeat renews access for 24 hours.
+- With a controlled clock, verify access just before the seven-day deadline and a lock exactly at expiry. Restart halfway through and verify only 84 hours remain. Verify that a fresh enabled heartbeat renews access for seven days.
 - Test a portal outage, an offline toggle, reconnection before expiry, a restart while disabled, and rapid off/on changes with delayed responses.
 - Verify that failed credentials, a mismatched installation, expired or invalid responses and an old enabled response cannot clear a confirmed lock.
 - Confirm that a heartbeat cannot extend a staff session’s idle timeout. Verify that upgrade, reinstall and uninstall preserve the shop’s records and do not grant a fresh license automatically.

@@ -31,14 +31,14 @@ class DesktopLicenseTests(unittest.TestCase):
         self.locks = 0
         self.reply = self.decision()
 
-    def decision(self, version=1, enabled=True, *, installation=None, issued_at=None):
+    def decision(self, version=1, enabled=True, *, installation=None, issued_at=None, duration=OFFLINE_SECONDS):
         issued_at = self.now if issued_at is None else issued_at
         body = json.dumps({
             "installation_id": installation or self.installation,
             "enabled": enabled,
             "version": version,
             "issued_at": issued_at,
-            "expires_at": issued_at + OFFLINE_SECONDS if enabled else None,
+            "expires_at": issued_at + duration if enabled else None,
         }).encode("utf-8")
         return {"decision": encoded(body) + "." + encoded(self.key.sign(body))}
 
@@ -48,12 +48,37 @@ class DesktopLicenseTests(unittest.TestCase):
             raise self.failure
         return self.reply
 
-    def client(self, *, on_lock=None, public_key=None):
+    def client(self, *, on_lock=None, public_key=None, portal_url="https://licenses.example.com",
+               allow_portal_selection=False):
         return LicenseClient(
-            "https://licenses.example.com", public_key or self.key.public_key().public_bytes_raw(),
+            portal_url, public_key or self.key.public_key().public_bytes_raw(),
             self.installation, self.state, clock=lambda: self.now, monotonic=lambda: self.elapsed,
-            transport=self.transport, on_lock=on_lock,
+            transport=self.transport, on_lock=on_lock, allow_portal_selection=allow_portal_selection,
         )
+
+    def test_user_portal_is_remembered_and_keeps_its_own_device_token(self):
+        def client():
+            return self.client(portal_url=None, allow_portal_selection=True)
+
+        first = client()
+        with self.assertRaises(LicenseError):
+            first.activate("code", portal_url="http://portal.example.com")
+        self.assertFalse(self.calls)
+        self.failure = LicenseError("Network unavailable")
+        with self.assertRaises(LicenseError):
+            first.activate("code", portal_url="https://first.example.com")
+        old_token = self.calls[-1][1]["device_token"]
+        self.failure = None
+        second_url = "https://second.example.com"
+        self.assertEqual(client().activate("code", portal_url=second_url)["state"], "enabled")
+        new_token = self.calls[-1][1]["device_token"]
+        self.assertNotEqual(old_token, new_token)
+
+        restarted = client()
+        self.assertEqual(restarted.origin, second_url)
+        restarted._heartbeat()
+        self.assertEqual(self.calls[-1][0], "/api/v1/heartbeat")
+        self.assertEqual(self.calls[-1][2], new_token)
 
     def advance(self, seconds):
         self.now += seconds
@@ -81,6 +106,7 @@ class DesktopLicenseTests(unittest.TestCase):
     def test_offline_allowance_expires_at_the_original_deadline_after_restart(self):
         first = self.client()
         deadline = first.activate("code")["expires_at"]
+        self.assertEqual(deadline - self.now, 7 * 24 * 60 * 60)
         self.advance(OFFLINE_SECONDS // 2)
         restarted = self.client()
         self.failure = LicenseError("Network unavailable")
@@ -98,6 +124,21 @@ class DesktopLicenseTests(unittest.TestCase):
         self.assertEqual(restarted.status(), {
             "state": "enabled", "expires_at": self.now + OFFLINE_SECONDS, "offline": False,
         })
+
+    def test_one_day_grant_upgrades_on_next_enabled_heartbeat(self):
+        self.reply = self.decision(duration=86_400)
+        self.client().activate("code")
+        restarted = self.client()
+        self.assertEqual(restarted.status()["expires_at"], self.now + 86_400)
+        self.advance(30)
+        self.reply = self.decision()
+        restarted._heartbeat()
+        self.assertEqual(self.client().status()["expires_at"], self.now + 604_800)
+
+    def test_grant_longer_than_seven_days_is_rejected(self):
+        self.reply = self.decision(duration=604_801)
+        with self.assertRaises(LicenseError):
+            self.client().activate("code")
 
     def test_disabled_decision_survives_restart_and_replays(self):
         def on_lock():

@@ -23,7 +23,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
-OFFLINE_SECONDS = 24 * 60 * 60
+OFFLINE_SECONDS = 7 * 24 * 60 * 60
+LEGACY_OFFLINE_SECONDS = 24 * 60 * 60
 POLL_SECONDS = 30
 REQUEST_TIMEOUT = 4
 MAX_RESPONSE = 8192
@@ -71,10 +72,11 @@ def read_license_config(path, *, allow_insecure_loopback=False):
         settings = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise LicenseError("The license portal configuration could not be read.") from error
-    if (not isinstance(settings, dict) or settings.keys() != {"portal_url", "public_key"}
+    if (not isinstance(settings, dict) or settings.keys() not in ({"public_key"}, {"portal_url", "public_key"})
             or not isinstance(settings["public_key"], str)):
-        raise LicenseError("The license configuration requires a portal address and public key.")
-    settings["portal_url"] = portal_origin(settings["portal_url"], allow_insecure_loopback)
+        raise LicenseError("The license configuration requires a public key and can include a portal address.")
+    if "portal_url" in settings:
+        settings["portal_url"] = portal_origin(settings["portal_url"], allow_insecure_loopback)
     verification_key(settings["public_key"])
     return settings
 
@@ -101,7 +103,8 @@ class Decision:
             if (claims["installation_id"] != installation_id or type(enabled) is not bool
                     or type(version) is not int or version < 1 or type(issued) is not int or issued < 0):
                 raise ValueError()
-            if enabled and (type(expires) is not int or expires != issued + OFFLINE_SECONDS):
+            # Honor previously signed one-day grants until their original expiry.
+            if enabled and (type(expires) is not int or expires - issued not in (LEGACY_OFFLINE_SECONDS, OFFLINE_SECONDS)):
                 raise ValueError()
             if not enabled and expires is not None:
                 raise ValueError()
@@ -145,8 +148,12 @@ def protect_windows(data, *, decrypt=False):
 
 class LicenseClient:
     def __init__(self, portal_url, public_key, installation_id, state_path, *, on_lock=None,
-                 allow_insecure_loopback=False, clock=time.time, monotonic=time.monotonic, transport=None):
-        self.origin = portal_origin(portal_url, allow_insecure_loopback)
+                 allow_insecure_loopback=False, allow_portal_selection=False,
+                 clock=time.time, monotonic=time.monotonic, transport=None):
+        self.origin = (None if portal_url is None and allow_portal_selection
+                       else portal_origin(portal_url, allow_insecure_loopback))
+        self._allow_portal_selection = allow_portal_selection
+        self._allow_insecure_loopback = allow_insecure_loopback
         self.key = verification_key(public_key)
         self.installation_id = str(UUID(str(installation_id)))
         self.state_path = Path(state_path)
@@ -179,7 +186,11 @@ class LicenseClient:
     def _load(self):
         try:
             state = json.loads(protect_windows(self.state_path.read_bytes(), decrypt=True))
-            if state["binding"] != self._binding:
+            binding = state["binding"]
+            if not isinstance(binding, list) or len(binding) != 3 or binding[1:] != self._binding[1:]:
+                return
+            saved_origin = portal_origin(binding[0], self._allow_insecure_loopback)
+            if not self._allow_portal_selection and saved_origin != self.origin:
                 return
             token = state["device_token"]
             encoded = state["decision"]
@@ -192,6 +203,8 @@ class LicenseClient:
             decision = Decision.verify(encoded, self.key, self.installation_id) if encoded is not None else None
         except (OSError, ValueError, TypeError, KeyError):
             return
+        self.origin = saved_origin
+        self._binding[0] = saved_origin
         self._decision = decision
         self._device_token = token
         self._wipe_pending = pending and self.on_lock is not None
@@ -328,7 +341,7 @@ class LicenseClient:
         self._online = True
         return self._status(save=decision != previous)
 
-    def activate(self, code):
+    def activate(self, code, *, portal_url=None):
         if not isinstance(code, str) or not 1 <= len(code.strip()) <= 128:
             raise LicenseError("Enter the activation code from your software provider.")
         with self._network_lock:
@@ -337,6 +350,16 @@ class LicenseClient:
                     raise LicenseError("FM Solutions is closing.")
                 if self._decision is not None:
                     return self._status()
+                if portal_url is not None:
+                    if not self._allow_portal_selection:
+                        raise LicenseError("This installation uses its configured license portal.")
+                    origin = portal_origin(portal_url, self._allow_insecure_loopback)
+                    if origin != self.origin:
+                        self.origin = origin
+                        self._binding[0] = origin
+                        self._device_token = None
+                if self.origin is None:
+                    raise LicenseError("Enter the developer portal address.")
                 if self._device_token is None:
                     self._device_token = secrets.token_urlsafe(32)
                 if not self._save():

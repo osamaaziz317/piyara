@@ -1,32 +1,31 @@
-"""Exercise the portal against PostgreSQL using a disposable schema."""
+"""Exercise dashboard and device access using Python variables."""
 
 import json
-import os
 import re
 import secrets
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
 
-from portal import database, security
+from portal import config, store, security
 from portal.app import create_app
 
 ORIGIN = "http://127.0.0.1:8000"
-TEST_DSN = os.getenv("PORTAL_TEST_DATABASE_URL")
+ADMIN_HASH = security.password_hash("test-password-123")
 
 
 class LoginForm(unittest.TestCase):
     def setUp(self):
         key = Ed25519PrivateKey.generate()
-        with patch.dict(os.environ, {
-            "PORTAL_DATABASE_URL": "dbname=unused",
-            "PORTAL_PUBLIC_ORIGIN": ORIGIN,
-            "PORTAL_SIGNING_KEY": security.encode(key.private_bytes_raw()),
+        with patch.multiple(config, **{
+            "ADMIN_PASSWORD_HASH": ADMIN_HASH,
+            "PUBLIC_ORIGIN": ORIGIN,
+            "SIGNING_KEY": security.encode(key.private_bytes_raw()),
         }):
             app = create_app()
         self.client = self.enterContext(TestClient(app, base_url=ORIGIN))
@@ -34,6 +33,22 @@ class LoginForm(unittest.TestCase):
     def test_login_form_retains_same_origin_on_submission(self):
         response = self.client.get("/login")
         self.assertEqual(response.headers["Referrer-Policy"], "same-origin")
+
+    def test_localhost_redirects_before_rendering_the_login_form(self):
+        response = self.client.get("http://localhost:8000/login", follow_redirects=False)
+        self.assertEqual(response.status_code, 307)
+        self.assertEqual(response.headers["location"], ORIGIN + "/login")
+        self.assertNotIn("set-cookie", response.headers)
+
+    def test_login_works_after_opening_localhost(self):
+        response = self.client.get("http://localhost:8000/login")
+        self.assertEqual(str(response.url), ORIGIN + "/login")
+        response = self.client.post(ORIGIN + "/login", data={
+            "csrf_token": self.client.cookies["fm_portal_csrf"],
+            "username": "developer", "password": "test-password-123",
+        }, headers={"Origin": ORIGIN}, follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("fm_portal_session", self.client.cookies)
 
     def test_expired_login_renders_a_fresh_form(self):
         response = self.client.post("/login", data={
@@ -52,32 +67,18 @@ class LoginForm(unittest.TestCase):
         self.assertNotIn("fm_portal_session", self.client.cookies)
 
 
-@unittest.skipUnless(TEST_DSN, "Set PORTAL_TEST_DATABASE_URL to a test database.")
 class AccessFlow(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        schema_name = "portal_test_" + uuid.uuid4().hex
-        cls.schema = sql.Identifier(schema_name)
-        with database.connect(TEST_DSN) as conn:
-            conn.execute(sql.SQL("CREATE SCHEMA {}").format(cls.schema))
-        cls.addClassCleanup(cls.drop_schema)
-        cls.dsn = make_conninfo(TEST_DSN, options="-csearch_path=" + schema_name)
-        database.migrate(cls.dsn)
-        cls.key = Ed25519PrivateKey.generate()
-        cls.password = secrets.token_urlsafe(20)
-        with database.connect(cls.dsn) as conn:
-            database.set_developer(conn, "developer", security.password_hash(cls.password))
-
-    @classmethod
-    def drop_schema(cls):
-        with database.connect(TEST_DSN) as conn:
-            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(cls.schema))
-
     def setUp(self):
-        with patch.dict(os.environ, {
-            "PORTAL_DATABASE_URL": self.dsn,
-            "PORTAL_PUBLIC_ORIGIN": ORIGIN,
-            "PORTAL_SIGNING_KEY": security.encode(self.key.private_bytes_raw()),
+        with store.locked():
+            for data in (store.DEVELOPERS, store.SESSIONS, store.LICENSES, store.ACCESS_AUDIT):
+                data.clear()
+        self.key = Ed25519PrivateKey.generate()
+        self.password = "test-password-123"
+        with patch.multiple(config, **{
+            "ADMIN_USERNAME": "developer",
+            "ADMIN_PASSWORD_HASH": ADMIN_HASH,
+            "PUBLIC_ORIGIN": ORIGIN,
+            "SIGNING_KEY": security.encode(self.key.private_bytes_raw()),
         }):
             app = create_app()
         self.client = self.enterContext(TestClient(app, base_url=ORIGIN, follow_redirects=False))
@@ -90,10 +91,12 @@ class AccessFlow(unittest.TestCase):
 
     def register(self, label):
         response = self.form("/licenses", label=label)
+        self.assertEqual(response.status_code, 303)
+        response = self.client.get(response.headers["location"])
         self.assertEqual(response.status_code, 200)
         code = re.search(r'<code id="activation-code">([A-Za-z0-9_-]+)</code>', response.text).group(1)
-        with database.connect(self.dsn) as conn:
-            record = conn.execute("SELECT id FROM portal_licenses WHERE label = %s", (label,)).fetchone()
+        with store.locked():
+            record = next(r for r in store.LICENSES.values() if r["label"] == label)
         return record["id"], {
             "code": code, "installation_id": str(uuid.uuid4()), "device_token": secrets.token_urlsafe(32),
         }
@@ -118,8 +121,62 @@ class AccessFlow(unittest.TestCase):
         self.assertEqual(claims["installation_id"], device["installation_id"])
         self.assertIs(claims["enabled"], enabled)
         self.assertEqual(claims["version"], version)
-        expiry = claims["issued_at"] + 86_400 if enabled else None
+        expiry = claims["issued_at"] + 604_800 if enabled else None
         self.assertEqual(claims["expires_at"], expiry)
+
+    def test_concurrent_activation_binds_only_one_device(self):
+        with store.locked():
+            code = store.create_license("Concurrent shop", "developer")
+        def activate(_):
+            with store.locked():
+                return store.activate(uuid.uuid4(), code, secrets.token_urlsafe(32))
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(activate, range(8)))
+        self.assertEqual(sum(result is not None for result in results), 1)
+
+    def test_expired_codes_and_sessions_are_rejected(self):
+        with store.locked():
+            code = store.create_license("Expired shop", "developer")
+            row = next(iter(store.LICENSES.values()))
+            row["activation_expires_at"] = store.now() - timedelta(seconds=1)
+            self.assertIsNone(store.activate(uuid.uuid4(), code, secrets.token_urlsafe(32)))
+            token = store.create_session("developer", ADMIN_HASH)
+            store.SESSIONS[security.digest(token)]["expires_at"] = store.now() - timedelta(seconds=1)
+            self.assertIsNone(store.session_developer(token))
+
+    def test_refresh_after_create_and_replace_keeps_one_license_and_the_issued_code(self):
+        self.client.get("/login")
+        self.form("/login", username="developer", password=self.password)
+        response = self.form("/licenses", label="New user")
+        for action in ("created", "replacement"):
+            with self.subTest(action=action):
+                self.assertEqual(response.status_code, 303)
+                location = response.headers["location"]
+                self.assertNotIn('id="activation-code"', self.client.get("/").text)
+                page = self.client.get(location)
+                code = re.search(r'<code id="activation-code">([^<]+)</code>', page.text).group(1)
+                self.assertNotIn(code, location)
+                for _ in range(2):
+                    refreshed = self.client.get(location)
+                    self.assertEqual(refreshed.status_code, 200)
+                    self.assertNotIn(code, refreshed.text)
+                    self.assertEqual(refreshed.text.count('class="client-label">New user</span>'), 1)
+                with store.locked():
+                    self.assertEqual(len(store.LICENSES), 1)
+                    record = next(iter(store.LICENSES.values()))
+                    self.assertEqual(record["activation_hash"], security.digest(code))
+                    self.assertEqual(sum(e["action"] == action for e in store.ACCESS_AUDIT), 1)
+            if action == "created":
+                response = self.form(f"/licenses/{record['id']}/replace")
+
+    def test_duplicate_installation_is_rejected(self):
+        self.client.get("/login")
+        self.form("/login", username="developer", password=self.password)
+        _, first = self.register("First")
+        _, second = self.register("Second")
+        self.decision(self.activate(first), first, True, 1)
+        second["installation_id"] = first["installation_id"]
+        self.assertEqual(self.activate(second).status_code, 409)
 
     def test_deleting_a_license_revokes_its_code_and_device(self):
         self.client.get("/login")
@@ -149,10 +206,9 @@ class AccessFlow(unittest.TestCase):
         _, replacement = self.register("New license")
         replacement["installation_id"] = active["installation_id"]
         self.decision(self.activate(replacement), replacement, True, 1)
-        with database.connect(self.dsn) as conn:
+        with store.locked():
             for license_id in (unused_id, active_id):
-                events = conn.execute("SELECT action FROM portal_access_audit WHERE license_id = %s ORDER BY id",
-                                      (license_id,)).fetchall()
+                events = [e for e in store.ACCESS_AUDIT if e["license_id"] == license_id]
                 self.assertEqual([event["action"] for event in events], ["created", "deleted"])
 
     def test_toggle_applies_to_only_the_bound_installation(self):
@@ -180,14 +236,11 @@ class AccessFlow(unittest.TestCase):
         self.assertEqual(self.form(access, enabled="false").status_code, 303)
         self.assertEqual(self.form(access, enabled="true").status_code, 303)
         self.decision(self.heartbeat(first, state="locked", version=2, enabled=False), first, True, 3)
-        self.assertEqual(self.form(f"/licenses/{first_id}/replace").status_code, 200)
+        self.assertEqual(self.form(f"/licenses/{first_id}/replace").status_code, 303)
         self.assertEqual(self.heartbeat(first).status_code, 401)
         self.assertEqual(self.activate(first).status_code, 403)
-        with database.connect(self.dsn) as conn:
-            events = conn.execute(
-                "SELECT action, version FROM portal_access_audit WHERE license_id = %s ORDER BY id",
-                (first_id,),
-            ).fetchall()
+        with store.locked():
+            events = [e for e in store.ACCESS_AUDIT if e["license_id"] == first_id]
         self.assertEqual(
             [(event["action"], event["version"]) for event in events],
             [("created", 1), ("disabled", 2), ("enabled", 3), ("replacement", 4)],

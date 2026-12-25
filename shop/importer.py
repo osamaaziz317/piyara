@@ -170,7 +170,8 @@ def load_workspace(conn, snap, restore_by=None):
     for kind in ("audit", "login"):
         for r in reversed(d[kind]):
             conn.execute("INSERT INTO event(id,kind,details) VALUES(%s,%s,%s)", (r["id"], kind, js(r)))
-    conn.execute("SELECT apply_fm_workspace_name()")
+    if conn.execute("SELECT 1 FROM fm_solutions_migration WHERE version='006_workspace_name'").fetchone():
+        conn.execute("SELECT apply_fm_workspace_name()")
     rebuild(conn, d["settings"])
     if restore_by:
         add_event(conn, restore_by, "Restored workspace backup", business(conn)["profile"]["name"])

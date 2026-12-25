@@ -9,7 +9,7 @@ import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-OFFLINE_SECONDS = 24 * 60 * 60
+OFFLINE_SECONDS = 7 * 24 * 60 * 60
 PASSWORD_ROUNDS = 600_000
 
 

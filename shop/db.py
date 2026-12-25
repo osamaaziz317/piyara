@@ -141,14 +141,24 @@ def initialize(conn):
             conn.execute("INSERT INTO fm_solutions_migration VALUES (%s)", (path.stem,))
 
 
-def check_schema(conn):
+def check_schema(conn, *, allow_rollback=False):
     if not conn.execute("SELECT to_regclass('fm_solutions_migration') AS name").fetchone()["name"]:
         raise ValueError("Initialize the database with python app.py init-db.")
     versions = [
         r["version"] for r in conn.execute("SELECT version FROM fm_solutions_migration ORDER BY version")
     ]
-    if versions != [p.stem for p in migrations()]:
-        raise ValueError("Database schema mismatch. Check the app version and run init-db.")
+    expected = [p.stem for p in migrations()]
+    if versions == expected:
+        return
+    # Source runs can use the books at 005 or 006. Never accept gaps or unknown migrations.
+    pending = expected[len(versions):]
+    if allow_rollback and versions == expected[:len(versions)] and pending in (
+        ["006_workspace_name"],
+        ["006_workspace_name", "007_installation_license"],
+        ["007_installation_license"],
+    ):
+        return
+    raise ValueError("Database schema mismatch. Check the app version and run init-db.")
 
 
 def business(conn, lock=False):

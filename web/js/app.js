@@ -878,6 +878,9 @@ function showRestrictedAccess({state}) {
       <p>${instructions}</p>
       ${activating ? `
         <form class="login-form">
+          <label class="field">Developer portal URL
+            <input name="portalUrl" type="url" required maxlength="2048" placeholder="https://licenses.example.com" autocomplete="url" spellcheck="false">
+          </label>
           <label class="field">Activation code
             <input name="code" required maxlength="128" autocomplete="off" spellcheck="false">
           </label>
@@ -893,14 +896,14 @@ function showRestrictedAccess({state}) {
   const form = view.querySelector('form');
   const button = form.querySelector('button');
   const error = form.querySelector('[role="alert"]');
-  form.elements.code.focus();
+  form.elements.portalUrl.focus();
   form.onsubmit = async event => {
     event.preventDefault();
     if (button.disabled) return;
     button.disabled = true;
     error.hidden = true;
     try {
-      await activateLicense(form.elements.code.value.trim());
+      await activateLicense(form.elements.code.value.trim(), form.elements.portalUrl.value.trim());
       await refreshDesktop();
     } catch (failure) {
       error.textContent = failure.message;

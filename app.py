@@ -206,8 +206,12 @@ class PrototypeServer(ThreadingHTTPServer):
         if op == "activateLicense" and client:
             from shop.licensing import LicenseError
 
+            portal_url = payload.get("portalUrl")
+            if not isinstance(portal_url, str) or not 1 <= len(portal_url) <= 2048:
+                return {"error": "Enter the developer portal address."}, HTTPStatus.BAD_REQUEST, None
             try:
-                return {"value": client.activate(payload.get("code"))}, HTTPStatus.OK, None
+                status = client.activate(payload.get("code"), portal_url=portal_url)
+                return {"value": status}, HTTPStatus.OK, None
             except LicenseError as error:
                 return {"error": str(error)}, HTTPStatus.CONFLICT, None
         if not client:
@@ -445,6 +449,14 @@ def main(parser_class=argparse.ArgumentParser):
         if sys.prefix == sys.base_prefix and env_python.is_file():
             os.execv(env_python, [str(env_python), *sys.argv])
         parser.exit(1, f"Install requirements.txt in the project environment first. {error}\n")
+    allow_loopback = not frozen and args.allow_local_license_portal
+    if not frozen and not args.command and license_config is None:
+        workstation_config = config_dir() / "fm-license.json"
+        if workstation_config.exists():
+            license_config = workstation_config
+            # Installing this file opts the source launcher into local portal testing.
+            allow_loopback = True
+
     license_client = None
     try:
         with connect() as conn:
@@ -452,7 +464,7 @@ def main(parser_class=argparse.ArgumentParser):
                 initialize(conn)
                 print("Database schema ready.")
                 return
-            check_schema(conn)
+            check_schema(conn, allow_rollback=not frozen)
             if args.command == "import-fm-solutions":
                 result = import_file(conn, args.backup, args.check)
                 print("Validated." if args.check else "Imported.", json.dumps(result))
@@ -478,18 +490,19 @@ def main(parser_class=argparse.ArgumentParser):
                 if not identity:
                     raise ValueError("The shop database needs an FM Solutions installation ID.")
                 identity = str(UUID(identity))
-                allow_loopback = not frozen and args.allow_local_license_portal
-
                 def invalidate_sessions():
                     with connect() as session_conn:
                         session_conn.execute("DELETE FROM sessions")
 
+                license_settings = read_license_config(license_config, allow_insecure_loopback=allow_loopback)
                 license_client = LicenseClient(
-                    **read_license_config(license_config, allow_insecure_loopback=allow_loopback),
+                    portal_url=license_settings.get("portal_url"),
+                    public_key=license_settings["public_key"],
                     installation_id=identity,
                     state_path=config_dir() / "licenses" / f"{identity}.bin",
                     on_lock=invalidate_sessions,
                     allow_insecure_loopback=allow_loopback,
+                    allow_portal_selection=True,
                 )
     except (ValueError, KeyError, TypeError, OSError, psycopg.Error) as error:
         parser.exit(1, f"Could not open FM Solutions books. {error}\n")

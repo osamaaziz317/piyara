@@ -1,55 +1,79 @@
 # FM Solutions developer portal
 
-The FastAPI portal manages one installation per client license. The dashboard shows the client label, username, last seen, presence, and whether the requested access change has reached the desktop.
+The portal stores licenses, sessions, installation bindings, presence and access history in Python variables in `portal/store.py`. Local defaults are in `portal/config.py`.
 
-## Set up the portal
+## Run locally
 
-Run these commands from `developer_portal/` with Python 3.12 or newer.
+From the repository root, using the existing Python 3.12 virtual environment:
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m portal keygen
+```bash
+cd developer_portal
+../.venv/bin/python -B -m portal
 ```
 
-Create a PostgreSQL database and role for the portal. Set these environment variables in the host or its secret manager.
+Open http://127.0.0.1:8000 and sign in using the configured developer credentials. The password is stored as a hash in `config.py`.
 
-| Variable | Value |
-| --- | --- |
-| `PORTAL_DATABASE_URL` | PostgreSQL connection string for the portal database |
-| `PORTAL_PUBLIC_ORIGIN` | Public HTTPS origin such as `https://licenses.example.com` |
-| `PORTAL_SIGNING_KEY` | Private key printed by `keygen` |
+For a fresh environment, install `requirements.txt` first. The `-B` option disables Python bytecode file creation.
 
-Save the private key in the portal's secret manager. Retain the matching verification key for desktop builds.
+## Configuration
 
-```powershell
-.\.venv\Scripts\python.exe -m portal migrate
-.\.venv\Scripts\python.exe -m portal admin developer
-.\.venv\Scripts\python.exe -m uvicorn portal.app:create_app --factory --host 127.0.0.1 --port 8000
+Edit `portal/config.py` directly.
+
+- `PUBLIC_ORIGIN` is the browser-facing origin.
+- `HOST` and `PORT` control the address used by `python -m portal`.
+- `ADMIN_USERNAME` and `ADMIN_PASSWORD_HASH` configure developer login.
+- `SIGNING_KEY` is the private signing key.
+- `VERIFICATION_KEY` is its matching public key for desktop builds.
+
+To choose a new developer password:
+
+```bash
+python -B -m portal admin developer
 ```
 
-Use `http://127.0.0.1:8000` as the public origin for a local test. For cloud use, terminate HTTPS at the hosting platform and preserve the public Host header. The included Dockerfile uses this directory as its build context and serves on port 8000. Run the migration and developer account commands with the same environment before starting the web service. Keep the database and signing key backed up together.
+Paste the printed Python assignments into `portal/config.py`. The command only prints values and does not write files or change the running server.
+
+To generate replacement signing keys:
+
+```bash
+python -B -m portal keygen
+```
+
+Paste both printed assignments into `config.py` and update desktop verification keys as well.
+
+## Cloud deployment
+
+Deploy this directory and install `requirements.txt`. Set `PUBLIC_ORIGIN` to the deployed HTTPS origin, `HOST` to `0.0.0.0`, and `PORT` to the port required by your host. Start with:
+
+```bash
+python -B -m portal
+```
+
+The Dockerfile serves port 8000 on all interfaces. It uses the same hardcoded credentials and public origin from `config.py`.
+
+The configuration contains the private signing key. Share the public verification key with desktop builds and keep access to the configuration restricted.
+
+Run one process and one instance. Each process has independent variables. All runtime licenses, activation bindings, sessions and history disappear after a restart, crash, terminated sleep or redeployment. The hardcoded developer account is loaded again. Previously activated clients need new licenses and activation codes.
+
+## Vercel deployment
+
+In the Vercel project settings, set **Root Directory** to `developer_portal` and use the **FastAPI** framework preset. Keep the default install and build settings. Vercel loads `asgi.py` and installs the dependencies in `requirements.txt`.
+
+Open `https://piyara-t9to.vercel.app/login` after deployment and sign in with the credentials from `portal/config.py`. If the deployment domain changes, update the HTTPS origin in `asgi.py`.
+
+Use this deployment for testing. Vercel can route requests to different instances or recycle an instance. Sessions, licenses and activation bindings require a shared persistent store for reliable production use.
 
 ## Pair a desktop
 
-1. Sign in and create a client license. Give the client the one-time activation code, which expires after seven days.
-2. Put the deployed portal origin and matching verification key in the installer configuration. The [Windows build instructions](../installer/README.md) show the file format.
-3. Install the resulting FM Solutions EXE and enter the activation code on first launch.
-4. Set the desired access in the portal. An open, connected desktop checks every 30 seconds. The dashboard shows the change as pending until the desktop confirms it.
+Create a client license in the dashboard and give the client its activation code, valid for seven days. Configure the desktop with the portal origin and matching verification key as described in [the build instructions](../installer/README.md).
 
-Each verified enabled response grants 24 hours of access from the portal's issue time. An offline desktop locks at that deadline or when it receives a newer disabled response. A confirmed suspension persists through restarts and outages. An enabled response after a lock returns the desktop to sign-in.
+Connected desktops check every 30 seconds. Each successful enabled check grants seven days of offline access. During an outage the desktop locks at the last signed expiry. A verified suspension locks it immediately.
 
-**Replace device** invalidates the existing credential and issues a new activation code. The old desktop loses access on its next check or when its offline allowance expires.
+Access changes appear as pending until acknowledged. Replacing a device invalidates its credential. Deleting a license revokes its code and device on subsequent requests. Shop books stay in the desktop database.
 
-To remove a license, select **Delete license** below the client name and then **Confirm delete**. This removes the row, invalidates the activation code and revokes any linked device. A connected desktop locks on its next check and needs a new activation code. A disconnected desktop keeps access until its existing offline allowance expires or it reconnects.
+## Tests
 
-## Desktop API
-
-- `POST /api/v1/activate` binds a one-time code and device credential to an installation.
-- `POST /api/v1/heartbeat` updates last seen and returns the signed access decision.
-
-Shop records, passwords and application sessions stay in the desktop's local database. The portal stores the client label, installation binding, username when available, presence, last seen and access history.
-
-## Run the portal integration test
-
-Install `requirements-test.txt`, set `PORTAL_TEST_DATABASE_URL` to a disposable PostgreSQL database, and run `python -m unittest discover -s tests -v` from this directory. The test creates and removes its own schema.
+```bash
+python -m pip install -r requirements-test.txt
+python -B -m unittest discover -s tests -v
+```
