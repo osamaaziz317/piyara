@@ -51,8 +51,8 @@ Source: "{#Payload}\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinst
 
 #ifndef DatabaseRepair
 [Icons]
-Name: "{autoprograms}\FM Solutions"; Filename: "{app}\app\FM Solutions.exe"
-Name: "{autodesktop}\FM Solutions"; Filename: "{app}\app\FM Solutions.exe"
+Name: "{autoprograms}\FM Solutions"; Filename: "{app}\app\FM Solutions.exe"; IconFilename: "{app}\app\_internal\web\assets\fm.ico"
+Name: "{autodesktop}\FM Solutions"; Filename: "{app}\app\FM Solutions.exe"; IconFilename: "{app}\app\_internal\web\assets\fm.ico"
 #endif
 
 [Run]

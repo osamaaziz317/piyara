@@ -858,7 +858,7 @@ offlineNotice.hidden = true;
 offlineNotice.setAttribute('role', 'status');
 app.after(offlineNotice);
 
-function showRestrictedAccess({state, requires_portal_url: requiresPortalUrl}) {
+function showRestrictedAccess({state, portal_url: suggestedPortalUrl}) {
   if (displayedAccess === state) return;
   displayedAccess = state;
   clearSession();
@@ -867,7 +867,7 @@ function showRestrictedAccess({state, requires_portal_url: requiresPortalUrl}) {
   const activating = state === 'activation_required';
   const title = activating ? 'Activate FM Solutions' : state === 'disabled' ? 'Access suspended' : 'Verify your license';
   const instructions = activating
-    ? 'Connect to the internet and enter the activation code from your software provider. The portal receives the signed-in username and connection status.'
+    ? 'Connect to the internet and enter the portal URL and activation code from your software provider. The portal receives the signed-in username and connection status.'
     : state === 'disabled'
       ? 'Contact your software provider to restore access. FM Solutions checks for changes automatically.'
       : 'Connect to the internet. FM Solutions will verify access automatically.';
@@ -879,9 +879,9 @@ function showRestrictedAccess({state, requires_portal_url: requiresPortalUrl}) {
       <p>${instructions}</p>
       ${activating ? `
         <form class="login-form">
-          ${requiresPortalUrl ? `<label class="field">Developer portal URL
+          <label class="field">Developer portal URL
             <input name="portalUrl" type="url" required maxlength="2048" autocomplete="url" spellcheck="false">
-          </label>` : ''}
+          </label>
           <label class="field">Activation code
             <input name="code" required maxlength="128" autocomplete="off" spellcheck="false">
           </label>
@@ -898,14 +898,15 @@ function showRestrictedAccess({state, requires_portal_url: requiresPortalUrl}) {
   const button = form.querySelector('button');
   const error = form.querySelector('[role="alert"]');
   const portalUrl = form.elements.portalUrl;
-  (portalUrl ?? form.elements.code).focus();
+  if (suggestedPortalUrl) portalUrl.placeholder = suggestedPortalUrl;
+  portalUrl.focus();
   form.onsubmit = async event => {
     event.preventDefault();
     if (button.disabled) return;
     button.disabled = true;
     error.hidden = true;
     try {
-      await activateLicense(form.elements.code.value.trim(), portalUrl?.value.trim());
+      await activateLicense(form.elements.code.value.trim(), portalUrl.value.trim());
       await refreshDesktop();
     } catch (failure) {
       error.textContent = failure.message;

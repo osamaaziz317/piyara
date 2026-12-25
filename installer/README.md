@@ -1,6 +1,6 @@
 # Build the private Windows installer
 
-Use the setup package on Windows 11 x64. The operator approves the Windows admin prompt and opens the FM Solutions desktop shortcut. Setup provisions its own PostgreSQL service and database. On a fresh installation, enter the activation code, choose an owner password, and set the client name in Business Profile.
+Use the setup package on Windows 11 x64. The operator approves the Windows admin prompt and opens the FM Solutions desktop shortcut. Setup provisions its own PostgreSQL service and database. On a fresh installation, enter the portal URL and activation code, choose an owner password, and set the client name in Business Profile.
 
 The desktop needs an internet connection for its first license activation. The developer portal provides an activation code for each client and grants up to seven days of offline access after each successful enabled check.
 
@@ -8,7 +8,7 @@ The desktop needs an internet connection for its first license activation. The d
 
 Install 64-bit Python 3.12 and Inno Setup 6.7.4 or later on the build machine. The build uses the Windows .NET Framework compiler for the bundled PostgreSQL service launcher. Obtain the PostgreSQL 18 x64 binary zip, a pinned Chromium x64 distribution with its notices, and the Microsoft Visual C++ x64 redistributable. Use the unpacked PostgreSQL directory that contains `bin`, `lib` and `share` and the Chromium directory that contains `chrome.exe`. Retain the exact vendor inputs or their hashes for repeat builds. [PostgreSQL downloads](https://www.postgresql.org/download/windows/) · [Chromium distribution](https://www.chromium.org/getting-involved/download-chromium/) · [Inno Setup](https://jrsoftware.org/inno-setup/downloads) · [Microsoft VC++ redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 
-Save the portal's HTTPS URL and public verification key to a build configuration file. The launcher uses the configured portal when the client enters the activation code.
+Save the portal's HTTPS URL and public verification key to a build configuration file. The activation form shows the configured URL as a hint and requires the operator to enter it with the code.
 
 ```json
 {"portal_url":"https://licenses.example.com","public_key":"REPLACE_WITH_PORTAL_VERIFICATION_KEY"}
@@ -20,7 +20,7 @@ Generate the starting books in a new output directory. The generator starts a di
 py -3.12 -m venv .venv-release
 .\.venv-release\Scripts\python -m pip install -r installer\requirements-windows.txt
 .\.venv-release\Scripts\python -m installer.clean_seed --pg-bin C:\release-inputs\pgsql\bin build\client-seed
-.\.venv-release\Scripts\python installer\build_setup.py --version 1.0.5 `
+.\.venv-release\Scripts\python installer\build_setup.py --version 1.0.6 `
   --license-config C:\release-inputs\fm-license.json `
   --postgres C:\release-inputs\pgsql `
   --chromium C:\release-inputs\chrome-win `

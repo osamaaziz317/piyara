@@ -282,8 +282,8 @@ class LicenseClient:
             state = "verification_required"
         self._was_enabled = state == "enabled"
         status = {"state": state, "expires_at": expires, "offline": not self._online}
-        if state == "activation_required":
-            status["requires_portal_url"] = self._allow_portal_selection
+        if state == "activation_required" and not self._allow_portal_selection:
+            status["portal_url"] = self.origin
         return status
 
     def status(self):
@@ -354,10 +354,10 @@ class LicenseClient:
                 if self._decision is not None:
                     return self._status()
                 if portal_url is not None:
-                    if not self._allow_portal_selection:
-                        raise LicenseError("This installation uses its configured license portal.")
                     origin = portal_origin(portal_url, self._allow_insecure_loopback)
                     if origin != self.origin:
+                        if not self._allow_portal_selection:
+                            raise LicenseError("Enter the license portal URL configured for this installation.")
                         self.origin = origin
                         self._binding[0] = origin
                         self._device_token = None

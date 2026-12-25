@@ -207,7 +207,7 @@ class PrototypeServer(ThreadingHTTPServer):
             from shop.licensing import LicenseError
 
             portal_url = payload.get("portalUrl")
-            if portal_url is not None and (not isinstance(portal_url, str) or not 1 <= len(portal_url) <= 2048):
+            if not isinstance(portal_url, str) or not 1 <= len(portal_url) <= 2048:
                 return {"error": "Enter the developer portal address."}, HTTPStatus.BAD_REQUEST, None
             try:
                 status = client.activate(payload.get("code"), portal_url=portal_url)

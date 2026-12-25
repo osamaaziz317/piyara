@@ -63,7 +63,7 @@ class DesktopLicenseTests(unittest.TestCase):
             return self.client(portal_url=None, allow_portal_selection=True)
 
         first = client()
-        self.assertTrue(first.status()["requires_portal_url"])
+        self.assertNotIn("portal_url", first.status())
         with self.assertRaises(LicenseError):
             first.activate("code", portal_url="http://portal.example.com")
         self.assertFalse(self.calls)
@@ -83,11 +83,15 @@ class DesktopLicenseTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][0], "/api/v1/heartbeat")
         self.assertEqual(self.calls[-1][2], new_token)
 
-    def test_desktop_uses_the_configured_portal_with_only_an_activation_code(self):
+    def test_desktop_requires_the_configured_portal_url_and_activation_code(self):
         desktop = SimpleNamespace(license_client=self.client())
         status, result, _ = PrototypeServer.request(desktop, {"op": "licenseStatus"}, None)
         self.assertEqual(result, 200)
-        self.assertFalse(status["value"]["requires_portal_url"])
+        self.assertEqual(status["value"]["portal_url"], "https://licenses.example.com")
+
+        _, result, _ = PrototypeServer.request(desktop, {"op": "activateLicense", "code": "code"}, None)
+        self.assertEqual(result, 400)
+        self.assertFalse(self.calls)
 
         _, result, _ = PrototypeServer.request(desktop, {
             "op": "activateLicense", "code": "code", "portalUrl": "https://other.example.com",
@@ -95,7 +99,9 @@ class DesktopLicenseTests(unittest.TestCase):
         self.assertEqual(result, 409)
         self.assertFalse(self.calls)
 
-        status, result, _ = PrototypeServer.request(desktop, {"op": "activateLicense", "code": "code"}, None)
+        status, result, _ = PrototypeServer.request(desktop, {
+            "op": "activateLicense", "code": "code", "portalUrl": "https://licenses.example.com/",
+        }, None)
         self.assertEqual(result, 200)
         self.assertEqual(status["value"]["state"], "enabled")
         self.assertEqual(self.calls[0][0], "/api/v1/activate")
