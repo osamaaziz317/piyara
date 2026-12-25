@@ -4,7 +4,9 @@ Use the setup package on Windows 11 x64. Choose **Standalone Computer** for one 
 
 Run the same EXE on each additional laptop and choose **Client Computer**. This mode skips database setup and opens a pairing dialog. See the [shop Wi-Fi instructions](Shop-WiFi.md) for pairing, reconnect and update steps.
 
-The Main Server runs the FMSolutionsLAN service under LocalService, with PostgreSQL bound to loopback. Setup adds inbound TCP and UDP rules for the worker on port 18765 for the private profile and local subnet. UDP discovery supplies candidate addresses. Pairing pins the server certificate and stores a separate Windows-protected credential per client. The service checks the license, user session and permissions for business operations. Activation, initial owner setup, code generation and restore are local operations on the Main Server.
+The Main Server runs the FMSolutionsLAN service under LocalService, with PostgreSQL bound to loopback. Setup adds inbound TCP and UDP rules on port 18765 for the worker and a UDP 5353 rule for mDNS on the worker or client executable, limited to the private profile and local subnet. Changing roles and uninstalling remove obsolete rules.
+
+Clients try the saved IPv4 address first. They discover candidates via mDNS (`_fmsolutions._tcp.local.`) and the V1.1 UDP broadcast protocol. Pairing pins the server certificate and stores a Windows-protected credential per client. Both automatic discovery and **Enter new IP** verify the original certificate and credential before saving a replacement address. The service checks the license, user session and permissions for business operations. Activation, initial owner setup, code generation and restore are local operations on the Main Server.
 
 The desktop needs an internet connection for its first license activation. The developer portal provides an activation code for each client and grants up to seven days of offline access after each successful enabled check.
 
@@ -26,7 +28,7 @@ Generate the starting books in a new output directory. The generator starts a di
 py -3.12 -m venv .venv-release
 .\.venv-release\Scripts\python -m pip install -r installer\requirements-windows.txt
 .\.venv-release\Scripts\python -m installer.clean_seed --pg-bin C:\release-inputs\pgsql\bin build\client-seed
-.\.venv-release\Scripts\python installer\build_setup.py --version 1.1.0 `
+.\.venv-release\Scripts\python installer\build_setup.py --version 1.2.0 `
   --license-config C:\release-inputs\fm-license.json `
   --postgres C:\release-inputs\pgsql `
   --chromium C:\release-inputs\chrome-win `

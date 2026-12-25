@@ -8,3 +8,5 @@ tzdata==2026.6
 psycopg[binary]==3.3.10
 simplejson==3.20.2
 cryptography==50.0.2
+zeroconf==0.154.1
+ifaddr==0.2.0

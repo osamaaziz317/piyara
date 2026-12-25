@@ -9,8 +9,9 @@ import psycopg
 
 from .backups import save_current_backup
 from .desktop_api import licensed_request
-from .lan import PORT, LanClient, LanError, LanServer
+from .lan import PORT, LanClient, LanError, LanServer, PairingRequired
 from .licensing import protect_windows
+from .mdns import lan_addresses
 
 
 def installed_role(directory):
@@ -92,6 +93,9 @@ class DesktopLink:
                        else LanClient(directory, port=port))
         self._ticket = None
 
+    def close(self):
+        self.client.close()
+
     def transfer_license(self, previous):
         # Only the installed desktop and the local Windows service participate.
         # The service checks its own key, installation UUID and saved decision.
@@ -112,8 +116,14 @@ class DesktopLink:
                 connected = status == 200
             except LanError:
                 pass
-        return {"paired": self.client.paired, "connected": connected,
+        return self._connection_info(connected)
+
+    def _connection_info(self, connected):
+        info = {"paired": self.client.paired, "connected": connected,
                 "serverName": self.client.name, "host": self.client.host}
+        if self.role == "server":
+            info["addresses"] = lan_addresses()
+        return info
 
     def request(self, payload, token):
         op = payload["op"]
@@ -121,13 +131,20 @@ class DesktopLink:
             raise PermissionError("Unknown desktop operation.")
         if op == "networkStatus":
             return {"value": self.status()}, 200, None
-        if self.role == "client" and op in ("discoverServers", "pairServer"):
+        if op in ("discoverServers", "pairServer", "updateServerAddress"):
+            if self.role != "client":
+                raise PermissionError("Use a Client Computer to connect to a Main Server.")
             try:
                 if op == "discoverServers":
                     return {"value": self.client.discover()}, 200, None
+                if op == "updateServerAddress":
+                    self.client.update_address(payload.get("host"))
+                    return {"value": self._connection_info(True)}, 200, None
                 self.client.pair(payload["host"], payload["code"])
                 self._ticket = None
                 return {"value": self.status()}, 200, ""
+            except PairingRequired as error:
+                return {"error": str(error)}, 409, None
             except (LanError, OSError) as error:
                 return {"error": str(error)}, 400, None
         try:

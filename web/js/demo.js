@@ -52,6 +52,7 @@ export async function activateLicense(code, portalUrl) {
 export const network = {
   async status() { return (await send({op: 'networkStatus'})).value; },
   async discover() { return (await send({op: 'discoverServers'})).value; },
+  async updateServerAddress(host) { return (await send({op: 'updateServerAddress', host})).value; },
   async pair(host, code) { return (await send({op: 'pairServer', host, code})).value; },
   async pairingInfo() { return (await send({op: 'pairingInfo'})).value; },
 };

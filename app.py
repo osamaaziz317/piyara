@@ -448,7 +448,11 @@ def main(parser_class=argparse.ArgumentParser):
             role = installed_role(root)
             if role == "client":
                 link = DesktopLink("client", config_dir() / "lan")
-                return launch_desktop(parser, args, None, True, "LAN-Client", link)
+                try:
+                    return launch_desktop(parser, args, None, True, "LAN-Client", link)
+                finally:
+                    # Discovery is also needed for the last, on-close backup.
+                    link.close()
             if role == "server":
                 link = DesktopLink("server", root / "lan")
 

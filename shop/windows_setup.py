@@ -168,6 +168,16 @@ def command(program, *parts, allowed=(0,), **options):
         raise RuntimeError(f"{Path(program).name} returned error {detail}.")
 
 
+def inbound_rule(name, program, protocol, port, enable):
+    netsh = system_exe("netsh.exe")
+    rule = (f"name=FM Solutions {name}", f"program={program}")
+    command(netsh, "advfirewall", "firewall", "delete", "rule", *rule, allowed=(0, 1))
+    if enable:
+        command(netsh, "advfirewall", "firewall", "add", "rule", *rule,
+                "dir=in", "action=allow", f"protocol={protocol}", f"localport={port}",
+                "profile=private", "remoteip=localsubnet", "enable=yes")
+
+
 def service_status(name=SERVICE):
     api = ctypes.WinDLL("advapi32", use_last_error=True)
     api.OpenSCManagerW.restype = wintypes.HANDLE
@@ -435,15 +445,23 @@ class Installation:
             self.save_state()
 
     def configure_firewall(self, enable):
-        netsh = system_exe("netsh.exe")
         worker = self.lan_host.with_name("FM Solutions LAN.exe")
         for protocol in ("TCP", "UDP"):
-            name = f"name=FM Solutions LAN {protocol}"
-            command(netsh, "advfirewall", "firewall", "delete", "rule", name, f"program={worker}", allowed=(0, 1))
-            if enable:
-                command(netsh, "advfirewall", "firewall", "add", "rule", name, f"program={worker}",
-                        "dir=in", "action=allow", f"protocol={protocol}", f"localport={LAN_PORT}",
-                        "profile=private", "remoteip=localsubnet", "enable=yes")
+            inbound_rule(f"LAN {protocol}", worker, protocol, LAN_PORT, enable)
+
+    def configure_mdns(self, role=None):
+        # A Client Computer has no service. Reconcile both application rules
+        # independently of the service registry, including on role changes.
+        for owner, program in (
+            ("server", self.lan_host.with_name("FM Solutions LAN.exe")),
+            ("client", self.app_path / "app" / "FM Solutions.exe"),
+        ):
+            try:
+                inbound_rule(f"mDNS {owner}", program, "UDP", 5353, role == owner)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                # Existing UDP discovery and direct IP connections still work.
+                print(f"FM Solutions warning: Could not update the {owner} mDNS firewall rule. {error}",
+                      file=sys.stderr)
 
     def remove_lan_service(self):
         if self.registered_service_image(LAN_SERVICE):
@@ -524,6 +542,8 @@ class Installation:
         else:
             self.provision(seed, fresh_client=fresh_client)
             self.prepare_lan_directory(role == "server")
+        if role != "standalone" or self.role_file.exists():
+            self.configure_mdns(role)
         write_file(self.role_file, role + "\n")
         command(self.icacls, self.role_file, "/grant:r", "*S-1-5-11:R", "/Q")
         if role == "server":
@@ -531,6 +551,7 @@ class Installation:
 
     def uninstall(self):
         close_desktop(self.app_path / "app" / "FM Solutions.exe")
+        self.configure_mdns()
         self.remove_lan_service()
         self.remove_database_service()
 

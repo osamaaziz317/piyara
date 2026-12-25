@@ -559,15 +559,41 @@ function renderSecurity(ui) {
 
 function renderNetwork(ui) {
   const page = secondaryPage(ui, 'Connect computers', 'Share this business with laptops on the same Wi-Fi.');
+  page.insertAdjacentHTML('beforeend', formPanel('Main Server IP address', `
+    <div class="sp-stack">
+      <div class="network-address">
+        <strong data-address aria-live="polite">Checking the connection…</strong>
+        <button class="link-button" type="button" data-refresh-address>${ui.icon('refresh',14)} Refresh IP</button>
+      </div>
+      <p class="muted">If a paired laptop can’t reconnect, select <strong>Enter new IP</strong> on that laptop and enter this server’s Wi-Fi address. The same server won’t need another code.</p>
+    </div>`));
   page.insertAdjacentHTML('beforeend', formPanel('Pair a client laptop', `
     <div class="sp-stack">
-      <p>Install FM Solutions on the other laptop, select <strong>Client</strong> and choose this Main Server. If it is missing, enter the IP address shown with the pairing code.</p>
+      <p>Install FM Solutions on the other laptop, select <strong>Client Computer</strong> and choose this Main Server. If it is missing, enter the IP address above.</p>
       <div><button class="btn btn-primary" type="button" data-generate>Create pairing code</button></div>
       <p class="inline-error" role="alert" hidden></p>
       <div class="network-code" role="status" hidden></div>
       <p class="muted">Use a new code for each laptop. Each person signs in with a username and password from Users &amp; permissions.</p>
       <p class="muted">Keep the Main Server on and connected to this network. Client laptops will pause while the server is unavailable and reconnect automatically.</p>
     </div>`));
+  const address = page.querySelector('[data-address]');
+  const reload = page.querySelector('[data-refresh-address]');
+  let nextCheck;
+  async function refreshAddress() {
+    clearTimeout(nextCheck);
+    reload.disabled = true;
+    try {
+      const status = await network.status();
+      address.textContent = status.addresses?.join(' / ') || 'No local IP found. Check the Wi-Fi connection.';
+    } catch {
+      address.textContent = 'Could not check this computer’s IP address.';
+    } finally {
+      reload.disabled = false;
+      nextCheck = setTimeout(() => { if (page.isConnected) refreshAddress(); }, 5000);
+    }
+  }
+  reload.onclick = refreshAddress;
+  refreshAddress();
   const generate = page.querySelector('[data-generate]');
   const message = page.querySelector('[role=alert]');
   const result = page.querySelector('[role=status]');
@@ -580,7 +606,7 @@ function renderNetwork(ui) {
       const info = await network.pairingInfo();
       if (!page.isConnected) return;
       const expires = new Date(info.expiresAt * 1000);
-      result.innerHTML = `<p>${ui.escape(info.name)} · ${ui.escape(info.addresses.join(' / ') || 'No Wi-Fi address found')}</p>
+      result.innerHTML = `<p>${ui.escape(info.name)}</p>
         <strong>${ui.escape(info.code)}</strong>
         <p>Valid for one connection until ${ui.escape(expires.toLocaleTimeString())}.</p>`;
       result.hidden = false;

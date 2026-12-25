@@ -26,13 +26,14 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from . import LAN_PORT as PORT, api
+from . import LAN_PORT as PORT, api, mdns
 from .db import dumps
 from .licensing import protect_windows
 
 
 DISCOVERY = b"FM-SOLUTIONS/1 "
 DISCOVERY_HOSTS = ("255.255.255.255", "127.0.0.1")
+DISCOVERY_SECONDS = 0.9
 MAX_BODY = 129 * 1024 * 1024
 MAX_CONNECTIONS = 24
 LOCAL_RESERVE = 4
@@ -49,6 +50,10 @@ class LanError(ValueError):
     """A network problem or pairing error that can be shown on the desktop."""
 
 
+class PairingRequired(LanError):
+    """The client has no valid credential for this installation."""
+
+
 def _local_ip(host):
     try:
         address = ipaddress.IPv4Address(host)
@@ -57,13 +62,10 @@ def _local_ip(host):
     return any(address in network for network in NETWORKS)
 
 
-def _addresses():
-    try:
-        addresses = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
-    except OSError:
-        return []
-    return sorted({endpoint[0] for *_, endpoint in addresses
-                   if _local_ip(endpoint[0]) and not endpoint[0].startswith("127.")})
+def _check_host(value):
+    if not isinstance(value, str) or not _local_ip(value.strip()):
+        raise LanError("Enter the Main Server's local IPv4 address.")
+    return value.strip()
 
 
 def _save(path, content):
@@ -111,7 +113,7 @@ def _server_tls(path):
 
 
 class LanServer(ThreadingHTTPServer):
-    """A single per-business HTTPS endpoint and UDP discovery responder."""
+    """A per-business HTTPS endpoint with independent UDP and mDNS discovery."""
 
     def __init__(self, directory, request, *, local_request, installation_id, name=None, host="0.0.0.0", port=PORT):
         directory = Path(directory)
@@ -134,31 +136,41 @@ class LanServer(ThreadingHTTPServer):
         self._active = 0
         super().__init__((host, port), _Handler)
         self.port = self.server_port
-        self._udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._advertiser = None
+        self._udp = None
         try:
+            self._udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self._udp.bind((host, self.port))
             self._udp.settimeout(0.25)
         except OSError:
-            self._udp.close()
-            self.server_close()
-            raise
+            # A blocked discovery socket must not prevent HTTPS or local use.
+            if self._udp:
+                self._udp.close()
+                self._udp = None
 
     def start(self):
         local = {"name": self.name, "host": "127.0.0.1", "pin": self.pin, "token": self._local_token}
         _save(self._local_file, dumps(local).encode())
         self._listener = threading.Thread(target=self.serve_forever, args=(0.2,), daemon=True)
-        self._beacon = threading.Thread(target=self._discovery_loop, daemon=True)
         self._listener.start()
-        self._beacon.start()
+        if self._udp:
+            self._beacon = threading.Thread(target=self._discovery_loop, daemon=True)
+            self._beacon.start()
+        if self.server_address[0] == "0.0.0.0":
+            self._advertiser = mdns.Advertiser(self.name, self.pin, self.port)
+            self._advertiser.start()
 
     def stop(self):
         if self._stopping.is_set():
             return
         self._stopping.set()
+        if self._advertiser:
+            self._advertiser.close()
         if self._listener and self._listener.is_alive():
             self.shutdown()
             self._listener.join()
-        self._udp.close()
+        if self._udp:
+            self._udp.close()
         self.server_close()
         if self._beacon and self._beacon.is_alive():
             self._beacon.join()
@@ -222,7 +234,7 @@ class LanServer(ThreadingHTTPServer):
             compact = self.pin[:PIN_LENGTH] + self._code
             code = "-".join(compact[i:i + 4] for i in range(0, len(compact), 4))
             expires = int(time.time() + self._expires - time.monotonic())
-        return {"name": self.name, "addresses": _addresses(), "port": self.port,
+        return {"name": self.name, "addresses": mdns.lan_addresses(), "port": self.port,
                 "code": code, "expiresAt": expires}
 
     def pair(self, code):
@@ -316,13 +328,13 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(200, reply)
 
 
-def _connect(host, port, expected):
+def _connect(host, port, expected, *, timeout=2):
     # Main Servers have no public DNS name. Authenticate the peer certificate
     # against the out-of-band pairing code before sending any secret or request.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    connection = http.client.HTTPSConnection(host, port, timeout=2, context=context)
+    connection = http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
     try:
         connection.connect()
         pin = _fingerprint(connection.sock.getpeercert(binary_form=True))
@@ -353,6 +365,8 @@ class LanClient:
     def __init__(self, directory, *, port=PORT):
         self.port = port
         self._lock = threading.Lock()
+        self._search_lock = threading.Lock()
+        self._browser = None
         self._local = False
         self._state = Path(directory) / "pairing.bin"
         try:
@@ -398,16 +412,56 @@ class LanClient:
             raise LanError(DISCONNECTED)
         return peer
 
+    def close(self):
+        with self._search_lock:
+            if self._browser:
+                self._browser.close()
+                self._browser = None
+
     def discover(self, *, matching_pin=None):
-        """UDP is only a hint. Always verify the peer again during TLS setup."""
+        """Merge untrusted hints. TLS verifies the peer before sending any credential."""
+        with self._search_lock:
+            loopback_only = DISCOVERY_HOSTS and all(host.startswith("127.") for host in DISCOVERY_HOSTS)
+            if not self._local and not loopback_only:
+                if self._browser is None:
+                    self._browser = mdns.Browser(self.port)
+                    self._browser.start()
+                # Start the multicast query in parallel with the V1.1 UDP exchange.
+                self._browser.results(timeout=0)
+            deadline = time.monotonic() + DISCOVERY_SECONDS
+            rows = []
+            with suppress(OSError):
+                rows.extend(self._broadcast(deadline))
+            if self._browser:
+                rows.extend(self._browser.results(timeout=max(0, deadline - time.monotonic())))
+
         servers = {}
+        endpoints = set()
+        for row in rows:
+            host, name, pin = row.get("host"), row.get("name"), row.get("pin")
+            if row.get("port") != self.port or not isinstance(host, str) or not _local_ip(host):
+                continue
+            if not isinstance(name, str) or not 1 <= len(name) <= 80 or not name.isprintable():
+                continue
+            if not isinstance(pin, str) or not re.fullmatch("[A-Z2-7]{52}", pin):
+                continue
+            if matching_pin and pin != matching_pin:
+                continue
+            # A fresh UDP reply precedes a possibly stale mDNS cache entry.
+            # Show one row per server but try all of its addresses on reconnect.
+            key = host if matching_pin else pin
+            if key not in servers and host not in endpoints:
+                servers[key] = {"name": name, "host": host, "port": self.port}
+                endpoints.add(host)
+        return list(servers.values())
+
+    def _broadcast(self, deadline):
         query = DISCOVERY + secrets.token_bytes(16)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
             udp.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
             for destination in DISCOVERY_HOSTS:
                 with suppress(OSError):
                     udp.sendto(query, (destination, self.port))
-            deadline = time.monotonic() + 0.7
             while time.monotonic() < deadline:
                 udp.settimeout(max(0.001, deadline - time.monotonic()))
                 try:
@@ -420,23 +474,14 @@ class LanClient:
                     continue
                 try:
                     info = json.loads(reply[len(query):])
-                    pin, name = info["pin"], info["name"]
+                    yield {"host": host, "port": port, "pin": info["pin"], "name": info["name"]}
                 except (ValueError, TypeError, KeyError):
                     continue
-                if not isinstance(name, str) or not 1 <= len(name) <= 80 or not name.isprintable():
-                    continue
-                if not isinstance(pin, str) or not re.fullmatch("[A-Z2-7]{52}", pin):
-                    continue
-                if not matching_pin or matching_pin == pin:
-                    servers[host] = {"name": name, "host": host, "port": port}
-        return list(servers.values())
 
     def pair(self, host, code):
         if self._local:
             raise LanError("The Main Server is already local.")
-        if not isinstance(host, str) or not _local_ip(host.strip()):
-            raise LanError("Enter the Main Server's local IPv4 address.")
-        host = host.strip()
+        host = _check_host(host)
         compact = re.sub(r"[\s-]+", "", code).upper() if isinstance(code, str) else ""
         if not re.fullmatch(r"[A-Z2-7]{20}", compact):
             raise LanError("Enter the pairing code displayed on the Main Server.")
@@ -451,6 +496,38 @@ class LanClient:
             self._save_peer({"host": host, "pin": pin, "token": reply["token"], "name": reply["name"]})
             return {"name": self.name, "host": self.host}
 
+    def _revoke(self):
+        self._peer = None
+        with suppress(OSError):
+            self._state.unlink(missing_ok=True)
+
+    def update_address(self, host):
+        """Repair the address of the paired server without creating a new session."""
+        if self._local:
+            raise LanError("Change the server address on the Client Computer.")
+        host = _check_host(host)
+        with self._lock:
+            if not self._peer:
+                raise PairingRequired("Pair this computer with the Main Server first.")
+            try:
+                connection, _ = _connect(host, self.port, self._peer["pin"])
+            except LanError as error:
+                raise LanError("This address belongs to a different server. Check the IP on your paired Main Server.") from error
+            except OSError as error:
+                raise LanError(DISCONNECTED) from error
+            # A read-only probe proves the saved device token is still accepted.
+            # Never send a session or replay a pending write to test a new IP.
+            connection.sock.settimeout(4)
+            status, reply = _post(connection, "/rpc", {
+                "request": {"op": "licenseStatus"}, "session": "",
+            }, self._peer["token"])
+            if status == 403:
+                self._revoke()
+                raise PairingRequired("Pair this computer with the Main Server again.")
+            if status != 200 or not isinstance(reply, list) or len(reply) != 3 or reply[1] != 200:
+                raise LanError(DISCONNECTED)
+            self._save_peer(dict(self._peer, host=host))
+
     def _open(self):
         if self._local:
             # The service rotates this ACL-protected credential at startup.
@@ -459,7 +536,7 @@ class LanClient:
             raise LanError("Pair this computer with the Main Server.")
         pin = self._peer["pin"]
         try:
-            return _connect(self.host, self.port, pin)[0]
+            return _connect(self.host, self.port, pin, timeout=2 if self._local else 1.25)[0], self.host
         except (OSError, LanError):
             if self._local:
                 raise
@@ -472,30 +549,29 @@ class LanClient:
                 connection, _ = _connect(host, self.port, pin)
             except (OSError, LanError):
                 continue
-            try:
-                self._save_peer(dict(self._peer, host=host))
-            except LanError:
-                connection.close()
-                raise
-            return connection
+            return connection, host
         raise LanError(DISCONNECTED)
 
     def request(self, payload, token):
         try:
             with self._lock:
-                connection = self._open()
+                connection, host = self._open()
                 peer = self._peer
         except (OSError, KeyError, json.JSONDecodeError) as error:
             raise LanError(DISCONNECTED) from error
         # Re-discovery only occurs before sending. Leave retries of committed
         # writes to the desktop's existing idempotent request keys.
         status, reply = _post(connection, "/rpc", {"request": payload, "session": token or ""}, peer["token"])
-        if status == 403 and not self._local:
+        if not self._local and (status == 403 or host != peer["host"]):
             with self._lock:
                 if self._peer is peer:
-                    self._peer = None
-                    with suppress(OSError):
-                        self._state.unlink(missing_ok=True)
+                    if status == 403:
+                        self._revoke()
+                    elif status == 200:
+                        # Never report a committed voucher as failed because
+                        # the local address cache could not be updated.
+                        with suppress(LanError):
+                            self._save_peer(dict(peer, host=host))
         if status != 200:
             raise LanError(reply.get("error", DISCONNECTED))
         result, code, cookie = reply

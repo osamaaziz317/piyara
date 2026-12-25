@@ -29,6 +29,14 @@ def build(license_config):
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
     from shop.licensing import read_license_config
+    from importlib.metadata import version
+
+    # Discovery can degrade gracefully at runtime, but it must ship in both
+    # executables. Collect the extension modules and package notices too.
+    for package, expected in (("zeroconf", "0.154.1"), ("ifaddr", "0.2.0")):
+        if version(package) != expected:
+            raise SystemExit(f"Install {package} {expected} from installer/requirements-windows.txt.")
+    discovery = ["--collect-all", "zeroconf", "--collect-all", "ifaddr"]
 
     config = read_license_config(license_config)
     os.chdir(root)
@@ -46,7 +54,7 @@ def build(license_config):
         "--add-data", f"{root / 'shop/migrations'}:shop/migrations",
     ]
     PyInstaller.__main__.run([
-        *common, "--name", "FM Solutions", "--windowed", "--icon", str(icon),
+        *common, *discovery, "--name", "FM Solutions", "--windowed", "--icon", str(icon),
         "--add-data", f"{root / 'web'}:web", "--add-data", f"{bundled_config}:.",
         "--add-data", f"{icon}:web/assets",
         str(root / "installer/desktop.py"),
@@ -55,7 +63,7 @@ def build(license_config):
         *common, "--name", "FM Solutions Maintenance", "--console", str(root / "installer/maintenance.py"),
     ])
     PyInstaller.__main__.run([
-        *common, "--name", "FM Solutions LAN", "--console", "--icon", str(icon),
+        *common, *discovery, "--name", "FM Solutions LAN", "--console", "--icon", str(icon),
         "--add-data", f"{bundled_config}:.", str(root / "installer/lan_server.py"),
     ])
 

@@ -46,6 +46,17 @@ class NetworkDesktopTests(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     link.request({"op": op}, "")
 
+    def test_server_reports_addresses_without_generating_pairing_code(self):
+        link = DesktopLink("server", self.root)
+        with patch("shop.network.lan_addresses", return_value=["192.168.3.21"]), \
+                patch.object(link.client, "request", return_value=({}, 200, None)) as request:
+            result, status, _ = link.request({"op": "networkStatus"}, "")
+            self.assertEqual(status, 200)
+            self.assertEqual(result["value"]["addresses"], ["192.168.3.21"])
+            request.assert_called_once_with({"op": "licenseStatus"}, "")
+            with self.assertRaises(PermissionError):
+                link.request({"op": "updateServerAddress", "host": "192.168.3.22"}, "")
+
     def test_paired_remote_cannot_manage_the_main_server(self):
         with patch("shop.network.LanServer"):
             service = SharedBooks(self.root, unittest.mock.Mock())

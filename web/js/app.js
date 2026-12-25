@@ -82,13 +82,14 @@ const groups = [
 const rootDefaults = {accounting: 'accounting.ledger', reports: 'reports.financial', setup: 'setup.profile'};
 const categories = new Map(groups.map(group => [group.id, group]));
 const app = document.querySelector('#application');
-const version = '1.1.0';
+const version = '1.2.0';
 const desktop = window.fmDesktop || {};
 const isClient = desktop.role === 'client';
 const isServer = desktop.role === 'server';
 let connection;
 let disconnected;
 let pairing = false;
+let updatingAddress = false;
 const expanded = new Set();
 const pkClock = new Intl.DateTimeFormat('en-PK', {
   timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
@@ -405,8 +406,8 @@ function syncIdentity() {
 function syncNetworkLabel() {
   if (!shell) return;
   const label = shell.querySelector('[data-network-label]');
-  if (isClient) label.textContent = disconnected?.open ? 'Client · Offline' : `Client · Connected to ${connection?.serverName || connection?.host || 'Main Server'}`;
-  else if (isServer) label.textContent = 'Main Server · ' + (disconnected?.open || connection?.connected === false ? 'Offline' : 'Online');
+  if (isClient) label.textContent = disconnected?.dialog.open ? 'Client · Offline' : `Client · Connected to ${connection?.serverName || connection?.host || 'Main Server'}`;
+  else if (isServer) label.textContent = 'Main Server · ' + (disconnected?.dialog.open || connection?.connected === false ? 'Offline' : 'Online');
   else label.textContent = desktop.ip || 'Local preview';
 }
 
@@ -824,7 +825,7 @@ document.addEventListener('keydown', event => {
 
 for (const name of ['pointerdown', 'keydown']) {
   document.addEventListener(name, () => {
-    if (shell && !disconnected?.open && !pairing) demo.touch?.();
+    if (shell && !disconnected?.dialog.open && !pairing) demo.touch?.();
   }, {passive: true});
 }
 window.addEventListener('beforeunload', event => {
@@ -833,10 +834,10 @@ window.addEventListener('beforeunload', event => {
   event.returnValue = '';
 });
 window.addEventListener('resize', () => {
-  if (!disconnected?.open) activeSection?.node.dispatchEvent(new Event('fm:show'));
+  if (!disconnected?.dialog.open) activeSection?.node.dispatchEvent(new Event('fm:show'));
 });
 setInterval(() => {
-  if (!shell || disconnected?.open || pairing) return;
+  if (!shell || disconnected?.dialog.open || pairing) return;
   if (!demo.session()) {
     renderLogin();
     toast('Session ended. Sign in to continue.', 'info');
@@ -875,7 +876,7 @@ function renderFirstOwner(claim) {
 }
 
 let displayedAccess;
-let refreshingAccess = false;
+let refreshJob;
 const offlineNotice = element('p', 'license-offline', '');
 offlineNotice.hidden = true;
 offlineNotice.setAttribute('role', 'status');
@@ -934,7 +935,7 @@ function showRestrictedAccess({state, portal_url: suggestedPortalUrl}) {
     error.hidden = true;
     try {
       await activateLicense(form.elements.code.value.trim(), portalUrl.value.trim());
-      await refreshDesktop();
+      await refresh();
     } catch (failure) {
       error.textContent = failure.message;
       error.hidden = false;
@@ -967,8 +968,8 @@ function changeServer() {
 async function startPairing(changing) {
   if (pairing) return;
   pairing = true;
-  if (changing && shell && !await confirm('Connecting to another server signs you out and discards any unsaved work. Continue?', {
-    title: 'Change Main Server', confirmLabel: 'Change server', danger: true
+  if (changing && shell && !await confirm('Pairing again signs you out and discards any unsaved work. Continue?', {
+    title: 'Pair with a Main Server', confirmLabel: 'Continue', danger: true
   })) {
     pairing = false;
     return;
@@ -989,11 +990,30 @@ async function startPairing(changing) {
 }
 
 function lostConnection() {
-  if ((!isServer && !isClient) || disconnected?.open || pairing) return;
-  disconnected = showDisconnect(connection?.serverName || connection?.host, refresh, isClient ? changeServer : null);
+  if ((!isServer && !isClient) || disconnected?.dialog.open || pairing) return;
+  disconnected = showDisconnect(connection, refresh, isClient ? changeServer : null, updateServerAddress);
   syncNetworkLabel();
 }
 window.addEventListener('fm:disconnected', lostConnection);
+
+async function updateServerAddress(host) {
+  // Wait for the current retry before changing the peer. A verified address
+  // change retains the session, pending request keys and any open forms.
+  updatingAddress = true;
+  try {
+    await refreshJob;
+    if (!disconnected?.dialog.open || !connection?.paired) return;
+    connection = await network.updateServerAddress(host);
+  } catch (error) {
+    if (error.status !== 409) throw error;
+    connection = {paired: false, connected: false};
+    disconnected.markUnpaired();
+    return;
+  } finally {
+    updatingAddress = false;
+  }
+  await refresh();
+}
 
 function refreshSharedData() {
   if (!activeSection || !demo.session()) return;
@@ -1018,58 +1038,57 @@ function refreshSharedData() {
 }
 
 async function refreshDesktop() {
-  if (refreshingAccess || pairing) return;
-  refreshingAccess = true;
-  try {
-    if ((isServer || isClient) && (!connection?.paired || disconnected?.open)) {
-      connection = await network.status();
-      if (pairing) return;
-      if (isClient && !connection.paired && !displayedAccess) {
-        disconnected?.close();
-        startPairing(false);
-        return;
-      }
-      if (!connection.connected) {
-        lostConnection();
-        return;
-      }
-      syncNetworkLabel();
-    }
-    const access = await licenseStatus();
+  if ((isServer || isClient) && (!connection?.paired || disconnected?.dialog.open)) {
+    const status = await network.status();
     if (pairing) return;
-    if (access.state !== 'enabled') {
-      disconnected?.close();
-      showRestrictedAccess(access);
+    connection = status;
+    if (isClient && !connection.paired && !displayedAccess) {
+      disconnected?.dialog.close();
+      startPairing(false);
       return;
     }
-    const message = access.offline && access.expires_at
-      ? `Offline access ends ${new Date(access.expires_at * 1000).toLocaleString()}.` : '';
-    if (offlineNotice.textContent !== message) offlineNotice.textContent = message;
-    offlineNotice.hidden = !message;
-    if (displayedAccess !== 'enabled') {
-      await refreshSession();
-      if (pairing) return;
-      displayedAccess = 'enabled';
-      showWorkspaceLogin();
-    } else if (shell) {
-      const changed = await refreshSession(true);
-      if (pairing) return;
-      const reconnected = disconnected?.open;
-      disconnected?.close();
-      syncNetworkLabel();
-      if ((changed || reconnected) && (isClient || isServer)) refreshSharedData();
-    } else disconnected?.close();
-  } finally {
-    refreshingAccess = false;
+    if (!connection.connected) {
+      if (isClient && !connection.paired && disconnected?.dialog.open) disconnected.markUnpaired();
+      else lostConnection();
+      return;
+    }
+    syncNetworkLabel();
   }
+  const access = await licenseStatus();
+  if (pairing) return;
+  if (access.state !== 'enabled') {
+    disconnected?.dialog.close();
+    showRestrictedAccess(access);
+    return;
+  }
+  const message = access.offline && access.expires_at
+    ? `Offline access ends ${new Date(access.expires_at * 1000).toLocaleString()}.` : '';
+  if (offlineNotice.textContent !== message) offlineNotice.textContent = message;
+  offlineNotice.hidden = !message;
+  if (displayedAccess !== 'enabled') {
+    await refreshSession();
+    if (pairing) return;
+    displayedAccess = 'enabled';
+    showWorkspaceLogin();
+  } else if (shell) {
+    const changed = await refreshSession(true);
+    if (pairing) return;
+    const reconnected = disconnected?.dialog.open;
+    disconnected?.dialog.close();
+    syncNetworkLabel();
+    if ((changed || reconnected) && (isClient || isServer)) refreshSharedData();
+  } else disconnected?.dialog.close();
 }
 
 function refresh() {
-  return refreshDesktop().catch(error => {
+  if (refreshJob || pairing || updatingAddress) return refreshJob;
+  if (isClient && disconnected?.dialog.open && connection?.paired === false) return;
+  refreshJob = refreshDesktop().catch(error => {
     if ((isServer || isClient) && error.status === 502) return lostConnection();
     if (!displayedAccess) app.textContent = 'Could not open FM Solutions. ' + error.message;
     else if (error.status !== 423) console.error(error.message);
-  });
+  }).finally(() => { refreshJob = undefined; });
+  return refreshJob;
 }
 refresh();
 setInterval(refresh, isClient || isServer ? 2500 : 5000);

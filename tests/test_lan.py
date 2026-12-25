@@ -1,16 +1,18 @@
 """TLS and local-network tests use synthetic books and temporary, loopback-only services."""
 
 import os
+import socket
 import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from shop import lan
+from shop.network import DesktopLink
 
 
 class LanTests(unittest.TestCase):
@@ -149,6 +151,105 @@ class LanTests(unittest.TestCase):
             client.request({"op": "read"}, "")
         self.assertFalse(client.paired)
         self.assertFalse(client._state.exists())
+
+    def test_manual_repair_uses_original_credential_and_preserves_session(self):
+        self.pair(self.client)
+        old = dict(self.client._peer)
+        # Simulate a saved V1.1.0 address after the router has reassigned it.
+        self.client._save_peer(dict(old, host="127.0.0.2"))
+        link = DesktopLink("client", self.root / "one", port=self.port)
+        link._ticket = "existing-backup-ticket"
+        with patch.object(link.client, "discover", side_effect=AssertionError("Unnecessary discovery")):
+            result, status, cookie = link.request({"op": "updateServerAddress", "host": " 127.0.0.1 "}, "my-session")
+            self.assertEqual((status, cookie, link._ticket), (200, None, "existing-backup-ticket"))
+            self.assertTrue(result["value"]["connected"] and result["value"]["paired"])
+            self.assertEqual(result["value"]["host"], "127.0.0.1")
+            self.assertEqual(self.calls, [({"op": "licenseStatus"}, "")])
+            self.assertEqual(link.request({"op": "status"}, "my-session")[0]["session"], "my-session")
+        restored = lan.LanClient(self.root / "one", port=self.port)
+        self.assertEqual(restored._peer, old)
+        self.assertEqual(len(self.server._devices), 1)
+
+    def test_manual_repair_does_not_trust_another_server_or_invalid_address(self):
+        self.pair(self.client)
+        link = DesktopLink("client", self.root / "one", port=self.port)
+        original = self.client._state.read_bytes()
+        self.server.stop()
+        self.identity = uuid4()
+        self.start_server(self.port)
+        for host in ("127.0.0.1", "8.8.8.8", "host.local", "192.168.1.2:18765", None, ""):
+            self.assertEqual(link.request({"op": "updateServerAddress", "host": host}, "")[1], 400)
+            self.assertEqual(self.client._state.read_bytes(), original)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(link.client.paired)
+        self.assertFalse(self.server._devices)
+
+    def test_manual_repair_requires_valid_pairing(self):
+        link = DesktopLink("client", self.root / "one", port=self.port)
+        payload = {"op": "updateServerAddress", "host": "127.0.0.1"}
+        self.assertEqual(link.request(payload, "")[1], 409)
+        self.pair(link.client)
+        self.server._devices.clear()
+        self.assertEqual(link.request(payload, "")[1], 409)
+        self.assertFalse(link.client.paired)
+        self.assertFalse(link.client._state.exists())
+        self.assertEqual(self.calls, [])
+
+    def test_mdns_recovers_when_broadcast_fails_and_deduplicates(self):
+        self.pair(self.client)
+        self.client._save_peer(dict(self.client._peer, host="127.0.0.2"))
+        row = {"host": "127.0.0.1", "name": "Main", "pin": self.server.pin, "port": self.port}
+        other = dict(row, host="127.0.0.3", pin="B" * 52)
+        self.enterContext(patch.object(lan, "DISCOVERY_HOSTS", ("255.255.255.255",)))
+        browser = self.enterContext(patch.object(lan.mdns, "Browser"))
+        browser.return_value.results.return_value = [
+            row, dict(row, host="127.0.0.2"), other, dict(row, pin="bad"), dict(row, pin="D" * 52),
+            dict(row, host="8.8.8.8", pin="A" * 52), dict(row, port=0, pin="C" * 52),
+        ]
+        udp = self.enterContext(patch.object(self.client, "_broadcast", return_value=[row]))
+        self.assertEqual(self.client.discover(), [
+            {"host": host, "name": "Main", "port": self.port} for host in ("127.0.0.1", "127.0.0.3")
+        ])
+        udp.side_effect = OSError("Blocked")
+        self.assertEqual(self.client.request({"op": "save"}, "session")[1], 200)
+        self.assertEqual(self.calls, [({"op": "save"}, "session")])
+        self.assertEqual(lan.LanClient(self.root / "one", port=self.port).host, "127.0.0.1")
+        self.client.close()
+        browser.return_value.start.assert_called_once()
+        browser.return_value.close.assert_called_once()
+
+    def test_unavailable_discovery_retains_pairing_and_does_not_replay_writes(self):
+        self.pair(self.client)
+        original = self.client._state.read_bytes()
+        with patch.object(lan, "_connect", side_effect=OSError()), patch.object(self.client, "_broadcast", return_value=[]):
+            with self.assertRaises(lan.LanError):
+                self.client.request({"op": "save"}, "session")
+        self.assertTrue(self.client.paired)
+        self.assertEqual(self.client._state.read_bytes(), original)
+        self.assertEqual(self.calls, [])
+        original_post = lan._post
+        def interrupted(*args):
+            original_post(*args)
+            raise lan.LanError("Response lost")
+        with patch.object(lan, "_post", side_effect=interrupted):
+            with self.assertRaisesRegex(lan.LanError, "Response lost"):
+                self.client.request({"op": "save"}, "session")
+        self.assertEqual(self.calls, [({"op": "save"}, "session")])
+
+    def test_https_starts_even_if_udp_port_is_busy(self):
+        self.server.stop()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as busy:
+            busy.bind(("127.0.0.1", self.port))
+            self.start_server(self.port)
+            self.assertIsNone(self.server._udp)
+            self.pair(self.client)
+            self.assertEqual(self.client.request({"op": "status"}, "")[1], 200)
+
+    def test_existing_udp_fallback_works_when_mdns_is_unavailable(self):
+        self.client._browser = Mock()
+        self.client._browser.results.return_value = []
+        self.assertEqual(self.client.discover(), [{"host": "127.0.0.1", "name": "Main", "port": self.port}])
+        self.client.close()
 
 
 if __name__ == "__main__":

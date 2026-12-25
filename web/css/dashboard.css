@@ -90,6 +90,11 @@
 .network-discovery { display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; }
 .network-form select { width: 100%; min-width: 0; }
 .network-form > * { min-width: 0; overflow-wrap: anywhere; }
+.network-reconnect .dialog-actions { margin-top: 0; }
+.network-reconnect .link-button { margin-right: auto; }
+.network-reconnect [data-name] { overflow-wrap: anywhere; }
+.network-address { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; }
+.network-address strong { color: var(--primary); font-size: 18px; font-variant-numeric: tabular-nums; user-select: text; }
 .network-code { padding: 15px 18px; border: 1px solid #d7e4fc; border-radius: 10px; background: #f3f7ff; color: #294677; }
 .network-code strong { display: block; margin: 5px 0; font-size: 24px; letter-spacing: .09em; color: #184cbd; overflow-wrap: anywhere; user-select: all; }
 .license-card > [data-change-server] { margin-top: 14px; }

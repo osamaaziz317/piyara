@@ -32,6 +32,15 @@ class WindowsSetupTests(unittest.TestCase):
     def commands(self, *prefix):
         return [call.args for call in self.command.call_args_list if call.args[:len(prefix)] == prefix]
 
+    def rules(self, action):
+        return self.commands("netsh.exe", "advfirewall", "firewall", action, "rule")
+
+    def assert_inbound(self, rule, program, protocol, port):
+        self.assertEqual(set(rule[6:]), {
+            f"program={program}", "dir=in", "action=allow", f"protocol={protocol}", f"localport={port}",
+            "profile=private", "remoteip=localsubnet", "enable=yes",
+        })
+
     def test_clean_client_and_silent_update_do_not_create_local_books(self):
         self.pc.install("client", None, False)
         self.pc.install(None, None, False)
@@ -40,7 +49,10 @@ class WindowsSetupTests(unittest.TestCase):
         self.assertFalse(self.pc.state_file.exists())
         self.assertFalse(self.pc.lan_dir.exists())
         self.assertFalse(self.commands("sc.exe"))
-        self.assertFalse(self.commands("netsh.exe"))
+        initial, update = self.rules("add")
+        self.assert_inbound(initial, self.pc.app_path / "app" / "FM Solutions.exe", "UDP", 5353)
+        self.assertEqual(initial, update)
+        self.assertEqual(len([r for r in self.rules("delete") if r[5:] == initial[5:7]]), 2)
         self.assertIn("*S-1-5-11:R", self.commands("icacls.exe", self.pc.role_file)[0])
         with self.assertRaises(ValueError):
             self.pc.install("client", None, True)
@@ -51,14 +63,11 @@ class WindowsSetupTests(unittest.TestCase):
         self.assertIn(r"NT AUTHORITY\LocalService", create)
         self.assertEqual(create[create.index("depend=") + 1], setup.SERVICE)
         self.assertEqual(create[create.index("start=") + 1], "auto")
-        rules = self.commands("netsh.exe", "advfirewall", "firewall", "add", "rule")
-        self.assertEqual(len(rules), 2)
-        for protocol, rule in zip(("TCP", "UDP"), rules):
-            self.assertIn(f"program={self.pc.lan_host.with_name('FM Solutions LAN.exe')}", rule)
-            self.assertIn(f"protocol={protocol}", rule)
-            self.assertIn("profile=private", rule)
-            self.assertIn("remoteip=localsubnet", rule)
-            self.assertIn(f"localport={setup.LAN_PORT}", rule)
+        mdns, tcp, udp = self.rules("add")
+        worker = self.pc.lan_host.with_name("FM Solutions LAN.exe")
+        self.assert_inbound(mdns, worker, "UDP", 5353)
+        self.assert_inbound(tcp, worker, "TCP", setup.LAN_PORT)
+        self.assert_inbound(udp, worker, "UDP", setup.LAN_PORT)
         service = f"NT SERVICE\\{setup.LAN_SERVICE}:(OI)(CI)"
         self.assertIn(service + "RX", self.commands("icacls.exe", self.root / "connection")[0])
         self.assertIn(service + "M", self.commands("icacls.exe", self.pc.lan_dir)[0])
@@ -97,6 +106,7 @@ class WindowsSetupTests(unittest.TestCase):
 
     def test_switch_to_client_removes_listener_before_database_and_keeps_books(self):
         self.pc.install("server", self.root, False)
+        server_rules = {r[5:7] for r in self.rules("add")}
         self.pc.data.mkdir()
         books = self.pc.data / "sample"
         books.write_text("books")
@@ -105,6 +115,39 @@ class WindowsSetupTests(unittest.TestCase):
         self.pc.registered_service_image.return_value = "registered"
         self.pc.install("client", None, False)
         self.assertEqual([c[2] for c in self.commands("sc.exe", "delete")], [setup.LAN_SERVICE, setup.SERVICE])
-        self.assertEqual(len(self.commands("netsh.exe", "advfirewall", "firewall", "delete")), 2)
+        self.assertTrue(server_rules.issubset({r[5:] for r in self.rules("delete")}))
+        client_rule, = self.rules("add")
+        self.assert_inbound(client_rule, self.pc.app_path / "app" / "FM Solutions.exe", "UDP", 5353)
         self.assertEqual(books.read_text(), "books")
         self.assertEqual(self.pc.role_file.read_text().strip(), "client")
+
+    def test_uninstall_client_removes_mdns_without_any_services(self):
+        self.pc.install("client", None, False)
+        client_rule, = self.rules("add")
+        self.command.reset_mock()
+        self.pc.uninstall()
+        self.assertIn(client_rule[5:7], [r[5:] for r in self.rules("delete")])
+        self.assertFalse(self.rules("add"))
+        self.assertFalse(self.commands("sc.exe"))
+
+    def test_standalone_has_no_inbound_rules_and_cleans_up_previous_role(self):
+        self.pc.install("standalone", self.root, False)
+        self.assertFalse(self.commands("netsh.exe"))
+        self.pc.install("client", None, False)
+        client_rule, = self.rules("add")
+        self.command.reset_mock()
+        self.pc.install("standalone", self.root, False)
+        self.assertIn(client_rule[5:7], [r[5:] for r in self.rules("delete")])
+        self.assertFalse(self.rules("add"))
+
+    def test_mdns_policy_failure_preserves_main_server_and_legacy_firewall_rules(self):
+        def restricted(program, *args, **options):
+            if "localport=5353" in args:
+                raise RuntimeError("Denied by policy.")
+
+        self.command.side_effect = restricted
+        with patch("sys.stderr") as log:
+            self.pc.install("server", self.root, False)
+        self.assertIn("Denied by policy.", str(log.write.call_args_list))
+        self.assertTrue(self.commands("sc.exe", "start", setup.LAN_SERVICE))
+        self.assertEqual(sum(f"localport={setup.LAN_PORT}" in r for r in self.rules("add")), 2)
