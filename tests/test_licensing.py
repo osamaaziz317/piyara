@@ -12,7 +12,9 @@ from uuid import uuid4
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app import PrototypeServer
-from shop.licensing import CredentialRejected, LicenseClient, LicenseError, OFFLINE_SECONDS, read_license_config
+from shop.licensing import (
+    CredentialRejected, LicenseClient, LicenseError, OFFLINE_SECONDS, protect_windows, read_license_config,
+)
 
 
 def encoded(value):
@@ -57,6 +59,22 @@ class DesktopLicenseTests(unittest.TestCase):
             self.installation, self.state, clock=lambda: self.now, monotonic=lambda: self.elapsed,
             transport=self.transport, on_lock=on_lock, allow_portal_selection=allow_portal_selection,
         )
+
+    def test_migrate_standalone_to_service_only_once_for_the_same_installation(self):
+        source = self.client()
+        source.activate("code")
+        saved = json.loads(protect_windows(self.state.read_bytes(), decrypt=True))
+        self.state = self.state.with_name("service")
+        service = self.client()
+        self.assertFalse(service.adopt_standalone(dict(saved, decision=self.decision(installation=str(uuid4()))["decision"])))
+        self.assertEqual(service.status()["state"], "activation_required")
+        self.assertTrue(service.adopt_standalone(saved))
+        self.assertEqual(self.client().status()["state"], "enabled")
+        self.failure = CredentialRejected("Activate again.")
+        service._heartbeat()
+        restarted = self.client()
+        self.assertFalse(restarted.adopt_standalone(saved))
+        self.assertEqual(restarted.status()["state"], "activation_required")
 
     def test_user_portal_is_remembered_and_keeps_its_own_device_token(self):
         def client():

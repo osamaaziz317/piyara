@@ -26,6 +26,7 @@ function requestError(status, reply) {
   if (status === 423 && reply.license) {
     window.dispatchEvent(new CustomEvent('fm:license-locked', {detail: reply.license}));
   }
+  if (status === 502) window.dispatchEvent(new Event('fm:disconnected'));
   const error = new Error(reply.error || 'Database request failed.');
   error.status = status;
   return error;
@@ -48,6 +49,13 @@ export async function activateLicense(code, portalUrl) {
   return (await send({op: 'activateLicense', code, portalUrl})).value;
 }
 
+export const network = {
+  async status() { return (await send({op: 'networkStatus'})).value; },
+  async discover() { return (await send({op: 'discoverServers'})).value; },
+  async pair(host, code) { return (await send({op: 'pairServer', host, code})).value; },
+  async pairingInfo() { return (await send({op: 'pairingInfo'})).value; },
+};
+
 function install(next) {
   const sessionChanged = state?.session?.id !== next.session?.id;
   if (sessionChanged) sessionGeneration++;
@@ -63,7 +71,9 @@ export async function refreshSession(poll = false) {
     if (state !== before || (value.sessionId === before.session?.id && value.revision === before.revision)) return;
   }
   const reply = await send({op:'bootstrap'});
-  if (before === state) install(reply.value);
+  if (before !== state) return;
+  install(reply.value);
+  return before?.revision !== state.revision;
 }
 
 // Cache repeated lookups in memory for one database revision.

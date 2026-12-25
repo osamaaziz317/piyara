@@ -62,6 +62,8 @@ def main():
     payload.mkdir()
     shutil.copytree(windows / "runtime" / "FM Solutions", payload / "app")
     shutil.copytree(windows / "runtime" / "FM Solutions Maintenance", payload / "maintenance")
+    shutil.copytree(windows / "runtime" / "FM Solutions LAN", payload / "lan")
+    require_win64(payload / "lan" / "FM Solutions LAN.exe")
     postgres = payload / "postgres"
     postgres.mkdir()
     for directory in ("bin", "lib", "share"):
@@ -69,11 +71,14 @@ def main():
     for license_file in args.postgres.glob("*license*.txt"):
         shutil.copy2(license_file, postgres)
     compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    service_host = postgres / "bin" / "FM Solutions PostgreSQL Service.exe"
-    subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64",
-                    "/reference:System.ServiceProcess.dll", f"/out:{service_host}",
-                    str(ROOT / "installer/PostgreSqlService.cs")], check=True)
-    require_win64(service_host)
+    for source, service_host in (
+        ("PostgreSqlService.cs", postgres / "bin" / "FM Solutions PostgreSQL Service.exe"),
+        ("LanService.cs", payload / "lan" / "FM Solutions LAN Service.exe"),
+    ):
+        subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64",
+                        "/reference:System.ServiceProcess.dll", f"/out:{service_host}",
+                        str(ROOT / "installer" / source)], check=True)
+        require_win64(service_host)
     shutil.copytree(args.chromium, payload / "browser",
                     ignore=shutil.ignore_patterns("interactive_ui_tests.exe", "setup.exe"))
     (payload / "seed").mkdir()

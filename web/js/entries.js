@@ -474,6 +474,7 @@ function renderDocument(section, kind, ui) {
     });
     table.input.setAttribute("autofocus", "");
     const modal = ui.modal({ title: `Saved ${trade ? "inventory transactions" : "vouchers"}`, content: table.root, wide: true });
+    modal.dialog.addEventListener("fm:sync", () => table.render());
     modal.dialog.addEventListener("keydown", async event => {
       if (event.key === "F2" || (event.ctrlKey && event.key.toLowerCase() === "f")) {
         event.preventDefault();
@@ -1208,6 +1209,10 @@ function renderDocument(section, kind, ui) {
   if (kind === "opening") {
     page.addEventListener("fm:show", () => editor.updateTotals?.());
   }
+  page.addEventListener("fm:sync", () => {
+    // The server assigns the final number. Keep every editable value in place.
+    if (!editing && editor.form) editor.form.elements.number.value = ui.demo.nextNumber(kind);
+  });
   ui.setActions(actions);
   renderEditor(null, ui.params?.payeeId);
 

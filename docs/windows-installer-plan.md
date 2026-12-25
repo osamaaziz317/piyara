@@ -1,12 +1,11 @@
 # FM Solutions Windows installer implementation plan
 
-Ship one private offline `FM Solutions Setup.exe` for Windows 11 x64. The shop user opens Setup, approves the Windows administrator prompt, opens FM Solutions and chooses an owner password. Each PC starts with the same release snapshot and saves subsequent sales, purchases and edits to its own writable PostgreSQL database.
+Ship one `FM Solutions Setup.exe` for Windows 11 x64. A Standalone Computer or Main Server holds the shop database. Client Computers pair to the Main Server and share its books. Setup includes the required binaries. A new business needs internet access for activation.
 
 ## 1. Freeze the starting books
 
-- Take one consistent `pg_dump` of `fm_solutions` and restore it into a temporary build database. The planning check found 53 transactions (52 posted, one cancelled), 45 master records (including eight items and ten parties) and four staff accounts. Record the counts from the frozen copy as the release baseline. [PostgreSQL dump formats](https://www.postgresql.org/docs/18/app-pgdump.html)
-- Keep invoice numbers, next-number counters, identities, staff roles, settings, documents, posting history, balances and stock. In the build copy, clear staff password hashes, sessions, their saved request results and the remembered login. The existing owner setup in `app.py` and `shop/importer.py` then handles the first password.
-- Export this copy as `shop-starting-data.dump`. Record its SHA-256, schema version, row counts, stock quantities and trial balance in a private release manifest. Pin this artifact for repeat builds of the release. Keep the dump and installer in private artifact storage since they contain the shop’s actual books.
+- Run `installer.clean_seed` in a disposable database. Use the required accounts and one unclaimed owner. Check zero voucher counters, empty history and a blank business logo. Exclude all customer data, passwords, sessions and license credentials.
+- Record the checksum and balances in the seed manifest. Use `validate_seed` and `validate_new_client` after restoring the packaged starter database.
 
 ## 2. Package the application on Windows
 
@@ -23,7 +22,9 @@ Ship one private offline `FM Solutions Setup.exe` for Windows 11 x64. The shop u
 
 | Condition | Installer action |
 | --- | --- |
-| First install | Restore the pinned snapshot once and show the owner password screen. |
+| First local install | Restore the pinned snapshot once, activate and set the owner password. |
+| Client Computer | Skip PostgreSQL setup, pair with the Main Server and sign in. |
+| Fresh start | Archive the previous business and create new local books with a new installation identity. |
 | Interrupted first install | Resume the installer-owned setup. If the restore already committed, validate it and finish. If it rolled back, retry in the empty target. |
 | Existing FM Solutions installation | Verify the service, data directory and database identity. Repair application files or back up the existing books and apply pending migrations during an upgrade. Keep the current owner login. |
 | Database unreachable or identity unclear | Show a recovery message and diagnostic log. Resume after locating the existing books. A failed connection alone must never trigger a fresh restore. |
@@ -33,8 +34,9 @@ Serialize setup runs, close the active app before upgrading, and pair the pre-up
 
 ## 5. Verify the release on clean Windows machines
 
-1. Install offline on a clean Windows 11 x64 VM as a standard shop user, approving elevation with a different admin account. Verify first-owner setup, staff password assignment and startup from the desktop shortcut.
-2. Reconcile the installed snapshot against its manifest. Compare invoice numbers, party balances, trial balance, stock and Urdu search results.
+1. Install on a clean Windows 11 x64 VM as a standard shop user, approving elevation with a different admin account. Verify online activation, first-owner setup, staff password assignment and startup from the desktop shortcut.
+2. Reconcile the installed snapshot against its manifest. Verify the blank shop and then add temporary items, parties and stock.
 3. Create a Counter Sale, add an item to the saved sale, save again and print. Verify the invoice number, cash received, stock and ledger effects. Reboot and reopen the edited sale.
 4. Repair, upgrade and reinstall after that sale. Verify the edited sale, owner login and next invoice number each time. Install the same EXE on a second clean VM and verify it starts from the release snapshot.
 5. Exercise an occupied database port, an interrupted restore and recovery from a pre-upgrade backup. Test the normal browser path and offline fallback. Publish the tested installer, checksum and test results together in private release storage.
+6. Convert the shop to Main Server with Keep. Pair two Client Computers with separate codes on private Wi-Fi. Check permissions, posting at the same time, shared totals, close backups and server reboot. Disconnect the server and verify that only the main laptop can post until the clients reconnect. Confirm a fresh business requires new pairing.

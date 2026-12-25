@@ -1,5 +1,5 @@
 import { validateNewPassword } from './credentials.js';
-import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from './demo.js';
+import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, network } from './demo.js';
 import { emptyRow, options, secondaryPage } from './secondary-components.js';
 import { formatGroupedNumber, parseGroupedNumber } from './ui.js';
 import { paginateView } from './pagination.js';
@@ -70,7 +70,24 @@ function bindForm(form, ui, save, actions = {}, draftState) {
     if (closeButton) closeButton.disabled = true;
     dialog?.addEventListener('cancel', stopClose);
     try {
-      if (ui.demo.revision() !== openedAt) throw new Error('The books changed. Refresh this form before saving.');
+      if (ui.demo.revision() !== openedAt) {
+        error.hidden = false;
+        error.textContent = 'The books changed while this form was open. Your edits have not been saved. ';
+        if (dialog) error.append('Close this form and reopen it to see the latest data.');
+        else {
+          const reload = document.createElement('button');
+          reload.className = 'link-button';
+          reload.type = 'button';
+          reload.textContent = 'Reload saved data';
+          reload.onclick = async () => {
+            if (!await ui.confirm('Discard these edits and load the latest saved data?', {title: 'Reload form', confirmLabel: 'Discard and reload', danger: true})) return;
+            ui.setDirty?.(false);
+            ui.refresh();
+          };
+          error.append(reload);
+        }
+        return;
+      }
       await save(new FormData(form));
     } catch (failure) {
       error.textContent = failure.message;
@@ -540,11 +557,55 @@ function renderSecurity(ui) {
   return page;
 }
 
+function renderNetwork(ui) {
+  const page = secondaryPage(ui, 'Connect computers', 'Share this business with laptops on the same Wi-Fi.');
+  page.insertAdjacentHTML('beforeend', formPanel('Pair a client laptop', `
+    <div class="sp-stack">
+      <p>Install FM Solutions on the other laptop, select <strong>Client</strong> and choose this Main Server. If it is missing, enter the IP address shown with the pairing code.</p>
+      <div><button class="btn btn-primary" type="button" data-generate>Create pairing code</button></div>
+      <p class="inline-error" role="alert" hidden></p>
+      <div class="network-code" role="status" hidden></div>
+      <p class="muted">Use a new code for each laptop. Each person signs in with a username and password from Users &amp; permissions.</p>
+      <p class="muted">Keep the Main Server on and connected to this network. Client laptops will pause while the server is unavailable and reconnect automatically.</p>
+    </div>`));
+  const generate = page.querySelector('[data-generate]');
+  const message = page.querySelector('[role=alert]');
+  const result = page.querySelector('[role=status]');
+  let expiry;
+  generate.onclick = async () => {
+    generate.disabled = true;
+    message.hidden = result.hidden = true;
+    clearTimeout(expiry);
+    try {
+      const info = await network.pairingInfo();
+      if (!page.isConnected) return;
+      const expires = new Date(info.expiresAt * 1000);
+      result.innerHTML = `<p>${ui.escape(info.name)} · ${ui.escape(info.addresses.join(' / ') || 'No Wi-Fi address found')}</p>
+        <strong>${ui.escape(info.code)}</strong>
+        <p>Valid for one connection until ${ui.escape(expires.toLocaleTimeString())}.</p>`;
+      result.hidden = false;
+      generate.textContent = 'Get code for another laptop';
+      expiry = setTimeout(() => { result.textContent = 'Code expired. Create another code to connect a laptop.'; }, expires.getTime() - Date.now());
+    } catch (failure) {
+      message.textContent = failure.message;
+      message.hidden = false;
+    } finally {
+      generate.disabled = false;
+    }
+  };
+  return page;
+}
+
 function renderBackups(ui) {
-  const page = secondaryPage(ui, 'Backup and restore', 'Download a copy of this business’s workspace or restore a saved copy.');
+  const client = window.fmDesktop?.role === 'client';
+  const page = secondaryPage(ui, 'Backup and restore', client
+    ? 'Download a copy of your books here. Use the Main Server to restore a backup.'
+    : 'Download a copy of this business’s workspace or restore a saved copy.');
   const settings = ui.demo.settings();
-  const automatic = ui.demo.backupInfo();
-  const backupDetails = automatic.error
+  const automatic = client ? null : ui.demo.backupInfo();
+  const backupDetails = client
+    ? '<p>Closing this app while signed in and connected saves the backup on the Main Server. Open Setup → Backup &amp; restore on that computer to see the backup folder.</p>'
+    : automatic.error
     ? `<p class="inline-error" role="alert">${ui.escape(automatic.error)}</p>`
     : `<div class="sp-stack sp-backup-details">
         <p>Closing the desktop app after sign-in saves a JSON backup. The latest ${automatic.limit} copies are kept for this business.</p>
@@ -555,7 +616,7 @@ function renderBackups(ui) {
     ${formPanel('Automatic backups on close', backupDetails)}
     <div class="sp-backup-layout">
       ${formPanel('Create a backup', `<div class="sp-stack"><p class="muted">The backup includes this client’s saved master data, transactions and settings.</p><div><button class="btn btn-primary" type="button" data-backup-download>${ui.icon('download')} Download backup</button></div></div>`)}
-      ${formPanel('Restore from a file', `<div class="sp-stack"><p class="muted">Restoring replaces this client’s current workspace.</p><label class="field"><span>Backup file</span><input type="file" name="backup" accept=".json,application/json"></label><div><button class="btn btn-secondary" type="button" data-backup-restore disabled>Restore backup</button></div><p class="inline-error" data-restore-error role="alert" hidden></p></div>`)}
+      ${client ? '' : formPanel('Restore from a file', `<div class="sp-stack"><p class="muted">Restoring replaces this client’s current workspace.</p><label class="field"><span>Backup file</span><input type="file" name="backup" accept=".json,application/json"></label><div><button class="btn btn-secondary" type="button" data-backup-restore disabled>Restore backup</button></div><p class="inline-error" data-restore-error role="alert" hidden></p></div>`)}
     </div>
     <form class="sp-stack sp-setup-form">
       ${formPanel('Additional backup schedule', `<div class="form-grid sp-form-grid">
@@ -568,7 +629,7 @@ function renderBackups(ui) {
   page.querySelector('[data-backup-folder]')?.addEventListener('click', event => event.target.select());
   const restore = page.querySelector('[data-backup-restore]');
   const error = page.querySelector('[data-restore-error]');
-  input.addEventListener('change', () => { restore.disabled = !input.files.length; error.hidden = true; });
+  input?.addEventListener('change', () => { restore.disabled = !input.files.length; error.hidden = true; });
   page.querySelector('[data-backup-download]').addEventListener('click', () => {
     try {
       const snapshot = ui.demo.snapshot();
@@ -584,7 +645,7 @@ function renderBackups(ui) {
       ui.toast(failure.message, 'error');
     }
   });
-  restore.addEventListener('click', async () => {
+  restore?.addEventListener('click', async () => {
     const file = input.files[0];
     if (!file) return;
     error.hidden = true;
@@ -620,6 +681,7 @@ const setupScreens = {
   'setup.users': renderUsers,
   'setup.security': renderSecurity,
   'setup.backups': renderBackups,
+  'setup.network': renderNetwork,
 };
 
 function setupLocked(ui) {
@@ -670,7 +732,8 @@ export function renderSetup(route, ui) {
   };
   const update = () => {
     const locked = Boolean(setupLocked(ui));
-    const refreshContent = !locked && (!content || (!content.dirty && content.revision !== ui.demo.revision()));
+    const retain = route === 'setup.network' || content?.dirty || content?.node.querySelector('[name="backup"]')?.files.length || document.querySelector('dialog[open]');
+    const refreshContent = !locked && (!content || (!retain && content.revision !== ui.demo.revision()));
     if (visibleMode === locked && !refreshContent) return;
     if (refreshContent) content = createView(render);
     const view = locked ? createView(renderUnlock, update) : content;

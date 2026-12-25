@@ -1,10 +1,14 @@
 # Build the private Windows installer
 
-Use the setup package on Windows 11 x64. The operator approves the Windows admin prompt and opens the FM Solutions desktop shortcut. Setup provisions its own PostgreSQL service and database. On a fresh installation, enter the portal URL and activation code, choose an owner password, and set the client name in Business Profile.
+Use the setup package on Windows 11 x64. Choose **Standalone Computer** for one PC or **Main Server** for the computer holding shared books. Setup provisions the PostgreSQL service and database on that PC. For fresh books, enter the portal URL and activation code, choose an owner password and set the client name in Business Profile.
+
+Run the same EXE on each additional laptop and choose **Client Computer**. This mode skips database setup and opens a pairing dialog. See the [shop Wi-Fi instructions](Shop-WiFi.md) for pairing, reconnect and update steps.
+
+The Main Server runs the FMSolutionsLAN service under LocalService, with PostgreSQL bound to loopback. Setup adds inbound TCP and UDP rules for the worker on port 18765 for the private profile and local subnet. UDP discovery supplies candidate addresses. Pairing pins the server certificate and stores a separate Windows-protected credential per client. The service checks the license, user session and permissions for business operations. Activation, initial owner setup, code generation and restore are local operations on the Main Server.
 
 The desktop needs an internet connection for its first license activation. The developer portal provides an activation code for each client and grants up to seven days of offline access after each successful enabled check.
 
-When Setup finds an existing installation, choose **Start fresh for a new client** for a separate database, activation and owner password. Setup saves the previous books in `%ProgramData%\FM Solutions\recovery\client-...\previous-business.dump` and retains the previous database. Choose **Keep the current business and update FM Solutions** for an ordinary upgrade. Silent updates and Database Repair preserve the active books.
+When Setup finds existing local books, choose **Start fresh for a new client** for a separate database, activation and owner password. Setup saves the previous books in `%ProgramData%\FM Solutions\recovery\client-...\previous-business.dump` and retains the previous database. Choose **Keep the current business and update FM Solutions** for an ordinary upgrade or to convert that shop PC into the Main Server. Silent updates and Database Repair preserve the active books. Switching to Client Computer stops local services and leaves any previous local books on disk. There is no merge between separate shops.
 
 ## Build Setup.exe
 
@@ -22,7 +26,7 @@ Generate the starting books in a new output directory. The generator starts a di
 py -3.12 -m venv .venv-release
 .\.venv-release\Scripts\python -m pip install -r installer\requirements-windows.txt
 .\.venv-release\Scripts\python -m installer.clean_seed --pg-bin C:\release-inputs\pgsql\bin build\client-seed
-.\.venv-release\Scripts\python installer\build_setup.py --version 1.0.8 `
+.\.venv-release\Scripts\python installer\build_setup.py --version 1.1.0 `
   --license-config C:\release-inputs\fm-license.json `
   --postgres C:\release-inputs\pgsql `
   --chromium C:\release-inputs\chrome-win `

@@ -29,7 +29,7 @@ def documents_directory():
     return Path.home() / "Documents"
 
 
-def backup_directory(conn):
+def backup_directory(conn, root=None):
     # All businesses have the display ID FM-001. Keep their retention separate.
     identity = conn.execute("SELECT current_setting('fm_solutions.installation', true) AS id").fetchone()["id"]
     if identity:
@@ -37,7 +37,7 @@ def backup_directory(conn):
     else:
         # Development databases can predate installation IDs.
         key = uuid5(NAMESPACE_URL, f"{conn.info.host}:{conn.info.port}/{conn.info.dbname}")
-    return documents_directory() / "FM Solutions Backups" / str(key)
+    return (root or documents_directory() / "FM Solutions Backups") / str(key)
 
 
 def saved_backups(directory):
@@ -50,12 +50,12 @@ def saved_backups(directory):
     return sorted(files, key=lambda path: (path.stat().st_mtime_ns, path.name), reverse=True)
 
 
-def backup_info(conn):
+def backup_info(conn, root=None):
     try:
-        directory = backup_directory(conn)
+        directory = backup_directory(conn, root)
         files = saved_backups(directory)
     except OSError:
-        return {"error": "Could not read the automatic backup folder in Documents."}
+        return {"error": "Could not read the automatic backup folder."}
     return {"directory": str(directory), "latest": files[0].name if files else None, "limit": KEEP_BACKUPS}
 
 
@@ -84,16 +84,25 @@ def write_backup(directory, data):
     return target
 
 
-def backup_on_close():
+def save_current_backup(root=None):
+    with connect() as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        directory = backup_directory(conn, root)
+        data = snapshot(conn, business(conn))
+    return write_backup(directory, data)
+
+
+def backup_on_close(remote=None):
     try:
-        with connect() as conn:
-            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            directory = backup_directory(conn)
-            data = snapshot(conn, business(conn))
-        path = write_backup(directory, data)
-        if path.stat().st_size <= 120 * 1024 * 1024:
-            return
-        message = f"Backup saved to {path}. This file exceeds the 120 MB restore limit in Setup."
+        if remote:
+            message = remote.backup()
+            if not message:
+                return
+        else:
+            path = save_current_backup()
+            if path.stat().st_size <= 120 * 1024 * 1024:
+                return
+            message = f"Backup saved to {path}. This file exceeds the 120 MB restore limit in Setup."
     except (OSError, psycopg.Error, ValueError, KeyError, TypeError, ArithmeticError) as error:
         message = ("Automatic backup could not finish. Check your database, free space and Documents folder, "
                    f"then reopen FM Solutions and download a backup from Setup.\n\n{type(error).__name__}")

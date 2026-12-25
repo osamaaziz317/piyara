@@ -1,4 +1,5 @@
-import {activateLicense, clearSession, demo, licenseStatus, refreshSession, MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH} from './demo.js';
+import {activateLicense, clearSession, demo, licenseStatus, network, refreshSession, MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH} from './demo.js';
+import {showDisconnect, showPairing} from './network.js';
 import {matchesDecimalStep} from './demo-accounting.js';
 import {date, money, today, escape, element, icon, mark, modal, confirm, toast, feedbackSound, formatDateInput, parseDateInput, formatGroupedNumber, parseGroupedNumber} from './ui.js';
 import {documentRoute, renderDashboard, typeLabel} from './dashboard.js';
@@ -74,15 +75,20 @@ const groups = [
   {id: 'setup', title: 'Setup', symbol: 'settings', system: true, children: [
     ['profile', 'Business profile', 'building'], ['settings', 'Business preferences', 'sliders'],
     ['users', 'Users & permissions', 'users'], ['security', 'Security & activity', 'shield'],
-    ['backups', 'Backup & restore', 'archive']
+    ['backups', 'Backup & restore', 'archive'], ['network', 'Connect computers', 'panels']
   ]},
   {id: 'help', title: 'Help', symbol: 'help-circle', system: true}
 ];
 const rootDefaults = {accounting: 'accounting.ledger', reports: 'reports.financial', setup: 'setup.profile'};
 const categories = new Map(groups.map(group => [group.id, group]));
 const app = document.querySelector('#application');
-const version = '1.0.8';
+const version = '1.1.0';
 const desktop = window.fmDesktop || {};
+const isClient = desktop.role === 'client';
+const isServer = desktop.role === 'server';
+let connection;
+let disconnected;
+let pairing = false;
 const expanded = new Set();
 const pkClock = new Intl.DateTimeFormat('en-PK', {
   timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
@@ -110,6 +116,7 @@ function routeIcon(route, size) {
 function sectionsAllowed(route) {
   const [section, page] = route.split('.');
   if (['dashboard', 'help'].includes(section)) return true;
+  if (route === 'setup.network') return isServer && demo.can('setup') && demo.session()?.role === 'Super Admin';
   return demo.can(section === 'lpd' ? 'accounting' : section, 'view', page);
 }
 function initials(name) {
@@ -174,13 +181,16 @@ function renderLogin() {
             <input id="login-password" name="password" type="password" autocomplete="current-password" required placeholder="Enter password">
             <button class="btn btn-ghost btn-icon" data-password type="button" aria-label="Show password" aria-pressed="false">${icon('eye', 18)}</button>
           </div></div>
-          <div class="login-options"><label class="field-check"><input name="remember" type="checkbox"> Remember username</label></div>
+          <div class="login-options"><label class="field-check"><input name="remember" type="checkbox"> Remember username</label>
+            ${isClient ? '<button class="link-button" type="button" data-change-server>Change server</button>' : ''}
+          </div>
           <p class="inline-error" role="alert" hidden></p>
           <button class="btn btn-primary login-submit" type="submit">Sign in ${icon('arrow-right', 17)}</button>
         </form>
       </section>
     </div>`);
   app.replaceChildren(formView);
+  formView.querySelector('[data-change-server]')?.addEventListener('click', changeServer);
   const loginFrame = formView.querySelector('.login-frame');
   const resizeLoginWindow = () => {
     loginResizeFrame = 0;
@@ -333,7 +343,7 @@ function renderShell(initialRoute = 'dashboard') {
         <span>${icon('calendar',13)} <span data-fy></span></span>
         <span class="chip chip-amber" data-unsaved hidden>Unsaved changes</span>
         <span>${icon('clock',13)} <time data-clock></time> PKT</span>
-        <span>${escape(desktop.ip || 'Local preview')} <b aria-hidden="true">·</b> v${version}</span>
+        <span><span data-network-label></span> <b aria-hidden="true">·</b> v${version}</span>
       </div>
       </header>
       <main id="workspace-content" aria-label="Workspace"></main>
@@ -388,7 +398,16 @@ function syncIdentity() {
   shell.querySelector('[data-client]').textContent = `Client ${String(clientId).toUpperCase()}`;
   shell.querySelector('[data-status-client]').textContent = `${business} · ${clientId}`;
   shell.querySelector('[data-fy]').textContent = `FY ${profile.financialYear || settings.financialYear || '—'}`;
+  syncNetworkLabel();
   updateClock();
+}
+
+function syncNetworkLabel() {
+  if (!shell) return;
+  const label = shell.querySelector('[data-network-label]');
+  if (isClient) label.textContent = disconnected?.open ? 'Client · Offline' : `Client · Connected to ${connection?.serverName || connection?.host || 'Main Server'}`;
+  else if (isServer) label.textContent = 'Main Server · ' + (disconnected?.open || connection?.connected === false ? 'Offline' : 'Online');
+  else label.textContent = desktop.ip || 'Local preview';
 }
 
 function toggleGroup(id, force) {
@@ -672,16 +691,19 @@ function openSearch() {
   const input = content.querySelector('input');
   const list = content.querySelector('.global-results');
   const entries = [];
-  for (const [kind, title, symbol] of [['parties', 'Party account', 'users'], ['items', 'Item', 'package']]) {
-    const route = `coding.${kind}`;
-    if (!sectionsAllowed(route)) continue;
-    entries.push(...demo.list(kind).map(record => ({
-      primary: record.name, urdu: record.urdu, detail: `${title} · ${record.code}`, symbol, route, id: record.id,
-      match: `${record.name} ${record.urdu} ${record.code} ${record.barcode || ''}`
-    })));
-  }
   const normalize = value => value.normalize('NFC').toLocaleLowerCase('en-PK');
-  entries.forEach(entry => entry.match = normalize(entry.match));
+  function refreshSearch() {
+    entries.length = 0;
+    for (const [kind, title, symbol] of [['parties', 'Party account', 'users'], ['items', 'Item', 'package']]) {
+      const route = `coding.${kind}`;
+      if (!sectionsAllowed(route)) continue;
+      entries.push(...demo.list(kind).map(record => ({
+        primary: record.name, urdu: record.urdu, detail: `${title} · ${record.code}`, symbol, route, id: record.id,
+        match: normalize(`${record.name} ${record.urdu} ${record.code} ${record.barcode || ''}`)
+      })));
+    }
+    renderResults();
+  }
   let selected = -1;
   let matches = [];
 
@@ -734,7 +756,8 @@ function openSearch() {
     const result = event.target.closest('[data-index]');
     if (result) pick(Number(result.dataset.index));
   };
-  renderResults();
+  box.dialog.addEventListener('fm:sync', refreshSearch);
+  refreshSearch();
 }
 
 function enterNext(event) {
@@ -801,7 +824,7 @@ document.addEventListener('keydown', event => {
 
 for (const name of ['pointerdown', 'keydown']) {
   document.addEventListener(name, () => {
-    if (shell) demo.touch?.();
+    if (shell && !disconnected?.open && !pairing) demo.touch?.();
   }, {passive: true});
 }
 window.addEventListener('beforeunload', event => {
@@ -810,10 +833,10 @@ window.addEventListener('beforeunload', event => {
   event.returnValue = '';
 });
 window.addEventListener('resize', () => {
-  activeSection?.node.dispatchEvent(new Event('fm:show'));
+  if (!disconnected?.open) activeSection?.node.dispatchEvent(new Event('fm:show'));
 });
 setInterval(() => {
-  if (!shell) return;
+  if (!shell || disconnected?.open || pairing) return;
   if (!demo.session()) {
     renderLogin();
     toast('Session ended. Sign in to continue.', 'info');
@@ -864,9 +887,11 @@ function showRestrictedAccess({state, portal_url: suggestedPortalUrl}) {
   clearSession();
   clearWorkspace();
   offlineNotice.hidden = true;
-  const activating = state === 'activation_required';
-  const title = activating ? 'Activate FM Solutions' : state === 'disabled' ? 'Access suspended' : 'Verify your license';
-  const instructions = activating
+  const activating = !isClient && state === 'activation_required';
+  const title = isClient ? 'Waiting for the Main Server' : activating ? 'Activate FM Solutions' : state === 'disabled' ? 'Access suspended' : 'Verify your license';
+  const instructions = isClient
+    ? 'Ask the owner to activate or verify FM Solutions on the Main Server. This laptop will reconnect automatically.'
+    : activating
     ? 'Connect to the internet and enter the portal URL and activation code from your software provider. The portal receives the signed-in username and connection status.'
     : state === 'disabled'
       ? 'Contact your software provider to restore access. FM Solutions checks for changes automatically.'
@@ -877,6 +902,7 @@ function showRestrictedAccess({state, portal_url: suggestedPortalUrl}) {
       ${mark()}
       <h1 id="license-heading" tabindex="-1">${title}</h1>
       <p>${instructions}</p>
+      ${isClient ? '<button type="button" class="link-button" data-change-server>Change server</button>' : ''}
       ${activating ? `
         <form class="login-form">
           <label class="field">Developer portal URL
@@ -890,6 +916,7 @@ function showRestrictedAccess({state, portal_url: suggestedPortalUrl}) {
         </form>` : ''}
     </section>`);
   app.replaceChildren(view);
+  view.querySelector('[data-change-server]')?.addEventListener('click', changeServer);
   if (!activating) {
     view.querySelector('h1').focus();
     return;
@@ -928,17 +955,90 @@ function showWorkspaceLogin() {
     });
   } else {
     const claim = new URLSearchParams(location.hash.slice(1)).get('owner-setup');
-    if (claim) renderFirstOwner(claim);
+    if (claim && !isClient) renderFirstOwner(claim);
     else renderLogin();
   }
 }
 
+function changeServer() {
+  startPairing(true);
+}
+
+async function startPairing(changing) {
+  if (pairing) return;
+  pairing = true;
+  if (changing && shell && !await confirm('Connecting to another server signs you out and discards any unsaved work. Continue?', {
+    title: 'Change Main Server', confirmLabel: 'Change server', danger: true
+  })) {
+    pairing = false;
+    return;
+  }
+  if (!changing) {
+    document.title = 'FM Solutions | Connect this laptop';
+    app.replaceChildren(element('main', 'login-view', ''));
+  }
+  showPairing(connection?.host || '', result => {
+    clearSession();
+    clearWorkspace();
+    app.replaceChildren();
+    displayedAccess = undefined;
+    connection = result;
+    pairing = false;
+    refresh();
+  }, changing ? () => { pairing = false; refresh(); } : null);
+}
+
+function lostConnection() {
+  if ((!isServer && !isClient) || disconnected?.open || pairing) return;
+  disconnected = showDisconnect(connection?.serverName || connection?.host, refresh, isClient ? changeServer : null);
+  syncNetworkLabel();
+}
+window.addEventListener('fm:disconnected', lostConnection);
+
+function refreshSharedData() {
+  if (!activeSection || !demo.session()) return;
+  const section = activeSection;
+  syncIdentity();
+  syncNoticeDot();
+  document.querySelectorAll('dialog[open]').forEach(dialog => dialog.dispatchEvent(new Event('fm:sync')));
+  if (section.route === 'dashboard') {
+    // Update totals and recent transactions without closing a search or password dialog.
+    const period = section.node.querySelector('.chart-period')?.value;
+    activeSection = createSection('dashboard');
+    section.node.replaceWith(activeSection.node);
+    const select = activeSection.node.querySelector('.chart-period');
+    if (select && period) {
+      select.value = period;
+      select.dispatchEvent(new Event('change'));
+    }
+  } else {
+    section.node.dispatchEvent(new Event('fm:sync'));
+  }
+  activeSection.node.dispatchEvent(new Event('fm:show'));
+}
+
 async function refreshDesktop() {
-  if (refreshingAccess) return;
+  if (refreshingAccess || pairing) return;
   refreshingAccess = true;
   try {
+    if ((isServer || isClient) && (!connection?.paired || disconnected?.open)) {
+      connection = await network.status();
+      if (pairing) return;
+      if (isClient && !connection.paired && !displayedAccess) {
+        disconnected?.close();
+        startPairing(false);
+        return;
+      }
+      if (!connection.connected) {
+        lostConnection();
+        return;
+      }
+      syncNetworkLabel();
+    }
     const access = await licenseStatus();
+    if (pairing) return;
     if (access.state !== 'enabled') {
+      disconnected?.close();
       showRestrictedAccess(access);
       return;
     }
@@ -948,22 +1048,28 @@ async function refreshDesktop() {
     offlineNotice.hidden = !message;
     if (displayedAccess !== 'enabled') {
       await refreshSession();
+      if (pairing) return;
       displayedAccess = 'enabled';
       showWorkspaceLogin();
     } else if (shell) {
-      await refreshSession(true);
-    }
+      const changed = await refreshSession(true);
+      if (pairing) return;
+      const reconnected = disconnected?.open;
+      disconnected?.close();
+      syncNetworkLabel();
+      if ((changed || reconnected) && (isClient || isServer)) refreshSharedData();
+    } else disconnected?.close();
   } finally {
     refreshingAccess = false;
   }
 }
 
-async function startApplication() {
-  const refresh = () => refreshDesktop().catch(error => {
+function refresh() {
+  return refreshDesktop().catch(error => {
+    if ((isServer || isClient) && error.status === 502) return lostConnection();
     if (!displayedAccess) app.textContent = 'Could not open FM Solutions. ' + error.message;
     else if (error.status !== 423) console.error(error.message);
   });
-  await refresh();
-  setInterval(refresh, 5000);
 }
-startApplication();
+refresh();
+setInterval(refresh, isClient || isServer ? 2500 : 5000);

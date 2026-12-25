@@ -271,7 +271,7 @@ const screens = {
 };
 
 const retainedFields = {
-  'accounting.ledger': ['account-search'],
+  'accounting.ledger': ['account-search', 'from', 'to'],
   'accounting.trial': [],
   'accounting.sub-trial': ['group', 'category'],
   'accounting.profit': ['year'],
@@ -291,6 +291,7 @@ function renderReadView(route, ui) {
     revision = changed;
     day = today;
     const active = view.contains(document.activeElement) ? document.activeElement.name : null;
+    const account = view.querySelector('[data-account-id][aria-pressed=true]')?.dataset.accountId;
     const controls = retainedFields[route].map(name => [name, view.querySelector(`[name="${name}"]`)?.value]);
     view = screens[route](ui);
     for (const [name, value] of controls) {
@@ -300,6 +301,7 @@ function renderReadView(route, ui) {
       field.value = value;
       field.dispatchEvent(new Event(field.matches('select') ? 'change' : 'input', { bubbles: true }));
     }
+    if (account) Array.from(view.querySelectorAll('[data-account-id]')).find(button => button.dataset.accountId === account)?.click();
     host.replaceChildren(view);
     if (active) view.querySelector(`[name="${active}"]`)?.focus({ preventScroll: true });
   });

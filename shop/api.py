@@ -66,7 +66,7 @@ def bootstrap(conn, b, s):
     }
 
 
-def read(conn, b, u, op, args):
+def read(conn, b, u, op, args, *, network=None):
     if op == "list":
         return queries.master_list(conn, u, *args)
     if op == "lookup":
@@ -122,12 +122,16 @@ def read(conn, b, u, op, args):
             conn, *args
         )
     security.require(u, "setup")
+    if op == "pairingInfo":
+        if not network or u["id"] != b["owner_id"]:
+            raise PermissionError("Only the owner on the Main Server can connect computers.")
+        return network.pairing_info()
     if op == "snapshot":
         return snapshot(conn, b)
     if op == "backupInfo":
         from .backups import backup_info
 
-        return backup_info(conn)
+        return backup_info(conn, network.backup_root if network else None)
     if op == "users":
         return [
             dict(r["details"], needsPassword=r["needs"])
@@ -178,7 +182,14 @@ def write(conn, b, s, op, args, token):
     raise ValueError("Unknown write operation.")
 
 
-def request(payload, token):
+def new_invoice(op, args):
+    # Only these new documents allocate a number at posting time and validate
+    # their lines against the current books under the business row lock.
+    return (op == "saveDocument" and len(args) == 2 and args[0] in ("purchase", "sale", "counter")
+            and isinstance(args[1], dict) and not args[1].get("id") and not args[1].get("expectedUpdatedAt"))
+
+
+def request(payload, token, *, network=None):
     op, args = payload["op"], payload.get("args", [])
     if not isinstance(op, str) or not isinstance(args, list):
         raise TypeError("Invalid request.")
@@ -256,6 +267,7 @@ def request(payload, token):
                 "saveUser",
                 "snapshot",
                 "backupInfo",
+                "pairingInfo",
                 "audit",
                 "loginHistory",
                 "users",
@@ -277,7 +289,11 @@ def request(payload, token):
                     raise Conflict("This request number was already used.")
                 result = old["result"]
             else:
-                if payload.get("revision") != b["revision"]:
+                revision = payload.get("revision")
+                concurrent = (network and new_invoice(op, args) and type(revision) is int
+                              and network.invoice_revisions.stop == b["revision"]
+                              and revision in network.invoice_revisions)
+                if revision != b["revision"] and not concurrent:
                     raise Conflict("The books changed in another window. Refresh this screen and try again.")
                 result = write(conn, b, s, op, args, token)
                 conn.execute(
@@ -286,5 +302,13 @@ def request(payload, token):
                 )
                 b = conn.execute("UPDATE business SET revision=revision+1 RETURNING *").fetchone()
         else:
-            result = read(conn, b, s["details"], op, args)
-        return {"value": result, "revision": b["revision"]}, 200, cookie
+            result = read(conn, b, s["details"], op, args, network=network)
+    if network and op in WRITES and not old:
+        # Only accept late invoices across an uninterrupted series of other
+        # invoice inserts. In particular, never post across a restore or edit.
+        # The shared license access lock covers the commit and this update.
+        prior = network.invoice_revisions
+        end = b["revision"]
+        start = prior.start if prior.stop == end - 1 else end - 1
+        network.invoice_revisions = range(start, end) if new_invoice(op, args) else range(0)
+    return {"value": result, "revision": b["revision"]}, 200, cookie

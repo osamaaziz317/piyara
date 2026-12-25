@@ -54,6 +54,10 @@ def build(license_config):
     PyInstaller.__main__.run([
         *common, "--name", "FM Solutions Maintenance", "--console", str(root / "installer/maintenance.py"),
     ])
+    PyInstaller.__main__.run([
+        *common, "--name", "FM Solutions LAN", "--console", "--icon", str(icon),
+        "--add-data", f"{bundled_config}:.", str(root / "installer/lan_server.py"),
+    ])
 
 
 if __name__ == "__main__":

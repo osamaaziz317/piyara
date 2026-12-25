@@ -181,11 +181,22 @@ class LicenseClient:
         self._time_floor = clock()
         self._saved_time = 0
         self._clock_unverified = False
+        self._can_transfer = True
         self._load()
 
     def _load(self):
         try:
             state = json.loads(protect_windows(self.state_path.read_bytes(), decrypt=True))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            self._can_transfer = False
+            return
+        self._can_transfer = isinstance(state, dict) and state.get("can_transfer") is True
+        self._read_state(state)
+
+    def _read_state(self, state, *, transfer=False):
+        try:
             binding = state["binding"]
             if not isinstance(binding, list) or len(binding) != 3 or binding[1:] != self._binding[1:]:
                 return
@@ -201,6 +212,8 @@ class LicenseClient:
                     or encoded is not None and token is None):
                 return
             decision = Decision.verify(encoded, self.key, self.installation_id) if encoded is not None else None
+            if transfer and decision is None:
+                return
         except (OSError, ValueError, TypeError, KeyError):
             return
         self.origin = saved_origin
@@ -213,6 +226,19 @@ class LicenseClient:
         self._clock_unverified = self._time_floor < checkpoint - 5
         self._time_floor = max(self._time_floor, checkpoint, decision.issued_at if decision else 0)
 
+    def adopt_standalone(self, state):
+        """Revalidate a previous user's signed grant once, before first service activation."""
+        with self._network_lock, self._lock:
+            if not self._can_transfer or self._decision or self._device_token or self._stop.is_set():
+                return False
+            self._read_state(state, transfer=True)
+            if not self._decision:
+                return False
+            self._can_transfer = False
+            self._status(save=True)
+            self._wake.set()
+            return not self._storage_error
+
     def _save(self):
         data = {
             "binding": self._binding,
@@ -220,6 +246,7 @@ class LicenseClient:
             "decision": self._decision.encoded if self._decision else None,
             "time_floor": int(self._time_floor),
             "wipe_pending": self._wipe_pending,
+            "can_transfer": self._can_transfer,
         }
         temporary = None
         try:
@@ -365,6 +392,7 @@ class LicenseClient:
                     raise LicenseError("Enter the developer portal address.")
                 if self._device_token is None:
                     self._device_token = secrets.token_urlsafe(32)
+                self._can_transfer = False
                 if not self._save():
                     raise LicenseError("The activation credential could not be saved on this computer.")
                 token = self._device_token

@@ -1,4 +1,4 @@
-"""Provision and maintain the dedicated Windows PostgreSQL installation."""
+"""Provision the Windows desktop, local books and optional Main Server."""
 
 import argparse
 import ctypes
@@ -21,11 +21,14 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
+from . import LAN_PORT
 from .db import WORKSPACE_ID, check_schema, initialize, migrations, open_database
 from .installer_data import dump, file_digest, postgres_console, restore, validate_new_client, validate_seed
 from .windows_desktop import close_desktop
 
 SERVICE = "FMSolutionsPostgreSQL18"
+LAN_SERVICE = "FMSolutionsLAN"
+ROLES = ("standalone", "server", "client")
 DATABASE = "fm_solutions"
 APP_ROLE = "fm_solutions_shop"
 ADMIN_ROLE = "fm_solutions_setup"
@@ -165,7 +168,7 @@ def command(program, *parts, allowed=(0,), **options):
         raise RuntimeError(f"{Path(program).name} returned error {detail}.")
 
 
-def service_status():
+def service_status(name=SERVICE):
     api = ctypes.WinDLL("advapi32", use_last_error=True)
     api.OpenSCManagerW.restype = wintypes.HANDLE
     api.OpenServiceW.restype = wintypes.HANDLE
@@ -175,7 +178,7 @@ def service_status():
     manager = api.OpenSCManagerW(None, None, 1)
     if not manager:
         raise ctypes.WinError(ctypes.get_last_error())
-    service = api.OpenServiceW(manager, SERVICE, 4)
+    service = api.OpenServiceW(manager, name, 4)
     try:
         if not service:
             raise ctypes.WinError(ctypes.get_last_error())
@@ -205,37 +208,43 @@ class Installation:
         )
         self.service_host = self.bin / "FM Solutions PostgreSQL Service.exe"
         self.service_host_image = subprocess.list2cmdline([str(self.service_host)])
+        self.lan_host = app_path / "lan" / "FM Solutions LAN Service.exe"
+        self.lan_image = subprocess.list2cmdline([str(self.lan_host)])
+        self.lan_dir = self.root / "lan"
+        self.role_file = self.root / "role.txt"
 
     def save_state(self):
         write_file(self.state_file, json.dumps(self.state))
 
-    def registered_service_image(self):
+    def registered_service_image(self, name=SERVICE):
         import winreg
 
         try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{SERVICE}") as key:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{name}") as key:
                 image = winreg.QueryValueEx(key, "ImagePath")[0]
                 account = winreg.QueryValueEx(key, "ObjectName")[0]
         except FileNotFoundError:
             return None
-        if (not self.state or image.casefold() not in (self.image.casefold(), self.service_host_image.casefold())
+        expected = (self.lan_image,) if name == LAN_SERVICE else (self.image, self.service_host_image)
+        if (not self.state or image.casefold() not in {value.casefold() for value in expected}
                 or account.casefold() != "nt authority\\localservice"):
             raise ValueError("Windows has a conflicting FM Solutions service. Check the existing installation.")
         return image
 
-    def stop(self):
-        if self.registered_service_image():
-            command(self.sc, "stop", SERVICE, allowed=(0, 1062))
+    def stop(self, name=SERVICE):
+        if self.registered_service_image(name):
+            command(self.sc, "stop", name, allowed=(0, 1062))
             for _ in range(90):
-                if service_status() == 1:
+                if service_status(name) == 1:
                     return
                 time.sleep(1)
-            raise TimeoutError("The FM Solutions database service did not stop.")
+            raise TimeoutError(f"The {name} service did not stop.")
 
     def prepare(self):
         close_desktop(self.app_path / "app" / "FM Solutions.exe")
         if not self.state:
             return
+        self.stop(LAN_SERVICE)
         self.stop()
         app = self.app_path / "app"
         if self.state["ready"] and app.is_dir():
@@ -425,11 +434,105 @@ class Installation:
             self.state.pop("previous_sid", None)
             self.save_state()
 
-    def uninstall(self):
-        close_desktop(self.app_path / "app" / "FM Solutions.exe")
+    def configure_firewall(self, enable):
+        netsh = system_exe("netsh.exe")
+        worker = self.lan_host.with_name("FM Solutions LAN.exe")
+        for protocol in ("TCP", "UDP"):
+            name = f"name=FM Solutions LAN {protocol}"
+            command(netsh, "advfirewall", "firewall", "delete", "rule", name, f"program={worker}", allowed=(0, 1))
+            if enable:
+                command(netsh, "advfirewall", "firewall", "add", "rule", name, f"program={worker}",
+                        "dir=in", "action=allow", f"protocol={protocol}", f"localport={LAN_PORT}",
+                        "profile=private", "remoteip=localsubnet", "enable=yes")
+
+    def remove_lan_service(self):
+        if self.registered_service_image(LAN_SERVICE):
+            self.stop(LAN_SERVICE)
+            self.configure_firewall(False)
+            for folder in (self.root / "connection", self.lan_dir):
+                if folder.exists():
+                    command(self.icacls, folder, "/remove:g", f"NT SERVICE\\{LAN_SERVICE}", "/Q")
+            command(self.sc, "delete", LAN_SERVICE)
+
+    def remove_database_service(self):
         if self.registered_service_image():
             self.stop()
             command(self.sc, "delete", SERVICE)
+
+    def prepare_lan_directory(self, server):
+        # A new business can also be selected when switching to standalone.
+        # Keep its pairing credentials and backups separate from the old ones.
+        identity = self.state.get("client_id", self.state["id"])
+        shared = (self.lan_dir / "local", self.lan_dir / "backups")
+        for folder in (self.lan_dir, *shared):
+            if folder.exists() and getattr(folder.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400:
+                raise ValueError("The FM Solutions LAN folder is a Windows reparse point.")
+        if self.lan_dir.exists() and self.state.get("lan_id") != identity:
+            archive = self.root / "recovery" / f"lan-{uuid.uuid4().hex}"
+            archive.parent.mkdir(exist_ok=True)
+            # Remove inherited service and shop access before keeping the archive.
+            for folder in (self.lan_dir, *shared):
+                if folder.exists():
+                    command(self.icacls, folder, "/reset", "/Q")
+            self.lan_dir.rename(archive)
+            self.state.pop("lan_id", None)
+            self.save_state()
+        if not server:
+            return
+        self.lan_dir.mkdir(exist_ok=True)
+        for folder in shared:
+            folder.mkdir(exist_ok=True)
+            command(self.icacls, folder, "/grant:r", f"*{self.state['shop_sid']}:(OI)(CI)RX", "/Q")
+        self.state["lan_id"] = identity
+        self.save_state()
+
+    def start_lan_service(self):
+        if not self.registered_service_image(LAN_SERVICE):
+            command(self.sc, "create", LAN_SERVICE, "binPath=", self.lan_image, "start=", "auto",
+                    "obj=", r"NT AUTHORITY\LocalService", "depend=", SERVICE,
+                    "DisplayName=", "FM Solutions Main Server")
+        command(self.sc, "sidtype", LAN_SERVICE, "unrestricted")
+        command(self.sc, "failure", LAN_SERVICE, "reset=", "86400",
+                "actions=", "restart/5000/restart/30000/restart/60000")
+        command(self.icacls, self.root / "connection", "/grant:r", f"NT SERVICE\\{LAN_SERVICE}:(OI)(CI)RX")
+        command(self.icacls, self.lan_dir, "/grant:r", f"NT SERVICE\\{LAN_SERVICE}:(OI)(CI)M")
+        self.configure_firewall(True)
+        command(self.sc, "start", LAN_SERVICE, allowed=(0, 1056))
+        for _ in range(55):
+            status = service_status(LAN_SERVICE)
+            if status == 4:  # SERVICE_RUNNING after the worker signals READY.
+                return
+            if status == 1:
+                break
+            time.sleep(1)
+        raise TimeoutError("FM Solutions Main Server could not start. Check its network port and retry Setup.")
+
+    def install(self, role, seed, fresh_client):
+        if role is None:
+            role = self.role_file.read_text(encoding="utf-8").strip() if self.role_file.exists() else "standalone"
+        if role not in ROLES:
+            raise ValueError("Invalid FM Solutions installation type.")
+        if role != "client" and seed is None:
+            raise ValueError("A database snapshot is required to install local books.")
+        if role == "client" and fresh_client:
+            raise ValueError("Set up a new business on the Main Server.")
+        if role != "server":
+            self.remove_lan_service()
+        if role == "client":
+            # Retain any existing local data for a later switch back to local books.
+            self.remove_database_service()
+        else:
+            self.provision(seed, fresh_client=fresh_client)
+            self.prepare_lan_directory(role == "server")
+        write_file(self.role_file, role + "\n")
+        command(self.icacls, self.role_file, "/grant:r", "*S-1-5-11:R", "/Q")
+        if role == "server":
+            self.start_lan_service()
+
+    def uninstall(self):
+        close_desktop(self.app_path / "app" / "FM Solutions.exe")
+        self.remove_lan_service()
+        self.remove_database_service()
 
 
 def main():
@@ -437,10 +540,9 @@ def main():
     parser.add_argument("action", choices=("install", "prepare", "close-desktop", "uninstall"))
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--seed", type=Path)
+    parser.add_argument("--role", choices=ROLES)
     parser.add_argument("--fresh-client", action="store_true")
     args = parser.parse_args()
-    if args.action == "install" and args.seed is None:
-        parser.error("--seed is required for install")
     if getattr(sys, "frozen", False):
         ctypes.windll.kernel32.SetDllDirectoryW(None)
     for name in tuple(os.environ):
@@ -452,7 +554,7 @@ def main():
             return 0
         installation = Installation(args.app.resolve())
         if args.action == "install":
-            installation.provision(args.seed, fresh_client=args.fresh_client)
+            installation.install(args.role, args.seed, args.fresh_client)
         elif args.action == "prepare":
             installation.prepare()
         else:
