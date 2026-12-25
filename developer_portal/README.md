@@ -1,6 +1,6 @@
 # FM Solutions developer portal
 
-The portal stores licenses, sessions, installation bindings, presence and access history in Python variables in `portal/store.py`. Settings and credentials are hardcoded in `portal/config.py`. No database or environment variables are required.
+The portal stores licenses, sessions, installation bindings, presence and access history in Python variables in `portal/store.py`. Local defaults are in `portal/config.py`.
 
 ## Run locally
 
@@ -54,6 +54,20 @@ The Dockerfile serves port 8000 on all interfaces. It uses the same hardcoded cr
 The configuration contains the private signing key. Share the public verification key with desktop builds and keep access to the configuration restricted.
 
 Run one process and one instance. Each process has independent variables. All runtime licenses, activation bindings, sessions and history disappear after a restart, crash, terminated sleep or redeployment. The hardcoded developer account is loaded again. Previously activated clients need new licenses and activation codes.
+
+## Vercel deployment
+
+In the Vercel project settings, set **Root Directory** to `developer_portal` and use the **FastAPI** framework preset. Keep the default install and build settings. Vercel loads `asgi.py` and installs the dependencies in `requirements.txt`.
+
+Set these environment variables for the deployment:
+
+- `PORTAL_PUBLIC_ORIGIN` is the exact HTTPS origin you open in the browser, such as `https://portal.example.com`.
+- `PORTAL_ADMIN_PASSWORD_HASH` comes from `python -m portal admin developer`. Copy the value without the surrounding Python quotes. If you choose a different username, also set `PORTAL_ADMIN_USERNAME`.
+- `PORTAL_SIGNING_KEY` comes from `python -m portal keygen`. Copy the new private key into Vercel, and give desktop builds the matching public verification key. The checked-in credentials are local defaults and should be replaced for the deployment.
+
+Run the commands from `developer_portal/` and redeploy after saving the settings. Visit `/login` on the configured origin.
+
+Use this deployment for testing. Vercel can route requests to different instances or recycle an instance. Sessions, licenses and activation bindings require a shared persistent store for reliable production use.
 
 ## Pair a desktop
 
