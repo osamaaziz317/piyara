@@ -59,13 +59,7 @@ Run one process and one instance. Each process has independent variables. All ru
 
 In the Vercel project settings, set **Root Directory** to `developer_portal` and use the **FastAPI** framework preset. Keep the default install and build settings. Vercel loads `asgi.py` and installs the dependencies in `requirements.txt`.
 
-Set these environment variables for the deployment:
-
-- `PORTAL_PUBLIC_ORIGIN` is the exact HTTPS origin you open in the browser, such as `https://portal.example.com`.
-- `PORTAL_ADMIN_PASSWORD_HASH` comes from `python -m portal admin developer`. Copy the value without the surrounding Python quotes. If you choose a different username, also set `PORTAL_ADMIN_USERNAME`.
-- `PORTAL_SIGNING_KEY` comes from `python -m portal keygen`. Copy the new private key into Vercel, and give desktop builds the matching public verification key. The checked-in credentials are local defaults and should be replaced for the deployment.
-
-Run the commands from `developer_portal/` and redeploy after saving the settings. Visit `/login` on the configured origin.
+Open `https://piyara-t9to.vercel.app/login` after deployment and sign in with the credentials from `portal/config.py`. If the deployment domain changes, update the HTTPS origin in `asgi.py`.
 
 Use this deployment for testing. Vercel can route requests to different instances or recycle an instance. Sessions, licenses and activation bindings require a shared persistent store for reliable production use.
 

@@ -42,8 +42,8 @@ class Heartbeat(BaseModel):
     applied_enabled: Annotated[bool, Field(strict=True)] | None = None
 
 
-def configured_origin():
-    parsed = urlsplit(config.PUBLIC_ORIGIN)
+def configured_origin(public_origin: str | None = None):
+    parsed = urlsplit(config.PUBLIC_ORIGIN if public_origin is None else public_origin)
     if (
         not parsed.hostname
         or parsed.username is not None
@@ -54,7 +54,7 @@ def configured_origin():
             parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1")
         ))
     ):
-        raise RuntimeError("Set config.PUBLIC_ORIGIN to the portal HTTPS origin, or loopback HTTP for local testing.")
+        raise RuntimeError("Use the portal's HTTPS origin or loopback HTTP for local testing.")
     return f"{parsed.scheme}://{parsed.netloc.lower()}"
 
 
@@ -84,9 +84,9 @@ def display_licenses(licenses):
     return rows
 
 
-def create_app():
+def create_app(*, public_origin: str | None = None):
     store.configure_developer()
-    origin = configured_origin()
+    origin = configured_origin(public_origin)
     key = security.signing_key(config.SIGNING_KEY)
     secure = origin.startswith("https://")
     cookie_prefix = "__Host-" if secure else ""
