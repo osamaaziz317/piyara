@@ -63,6 +63,33 @@ var
   DatabaseReady: Boolean;
   DatabaseError: String;
   MaintenanceLock: THandle;
+#ifndef DatabaseRepair
+  BooksPage: TInputOptionWizardPage;
+
+procedure InitializeWizard();
+begin
+  if WizardSilent or not FileExists(ExpandConstant('{commonappdata}\FM Solutions\installation.json')) then
+    exit;
+  BooksPage := CreateInputOptionPage(wpWelcome, 'Choose the business for this PC',
+    'FM Solutions found an existing installation.',
+    'A new client starts with empty books and requires activation and a new owner password. ' +
+    'Setup saves a recovery copy of the previous business on this PC.',
+    True, False);
+  BooksPage.Add('Start fresh for a new client');
+  BooksPage.Add('Keep the current business and update FM Solutions');
+  BooksPage.SelectedValueIndex := -1;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if Assigned(BooksPage) then
+    if (CurPageID = BooksPage.ID) and (BooksPage.SelectedValueIndex < 0) then begin
+      MsgBox('Choose a new client or keep the current business.', mbInformation, MB_OK);
+      Result := False;
+    end;
+end;
+#endif
 
 function CreateMaintenanceMutex(Attributes: Integer; InitialOwner: Boolean; Name: String): THandle;
   external 'CreateMutexW@kernel32.dll stdcall';
@@ -112,8 +139,14 @@ var
 begin
   DatabaseError := '';
   Params := Action + ' --app ' + AddQuotes(AppDirectory(''));
-  if Action = 'install' then
+  if Action = 'install' then begin
     Params := Params + ' --seed ' + AddQuotes(ExpandConstant('{tmp}\fm-seed'));
+#ifndef DatabaseRepair
+    if Assigned(BooksPage) then
+      if BooksPage.SelectedValueIndex = 0 then
+        Params := Params + ' --fresh-client';
+#endif
+  end;
 #ifdef DatabaseRepair
   ProgramPath := ExpandConstant('{tmp}\fm-maintenance\FM Solutions Maintenance.exe');
 #else

@@ -531,7 +531,8 @@ def main(parser_class=argparse.ArgumentParser):
                 pass
             return
 
-        profile = (args.profile or desktop_profile()).resolve()
+        default_profile = config_dir() / "Browsers" / identity if frozen else desktop_profile()
+        profile = (args.profile or default_profile).resolve()
         try:
             profile.mkdir(parents=True, exist_ok=True)
             disable_print_headers(profile)

@@ -7,7 +7,7 @@ import subprocess
 
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
-from .db import WORKSPACE_ID, check_schema
+from .db import TITLES, WORKSPACE_ID, check_schema
 
 
 def file_digest(path):
@@ -76,3 +76,27 @@ def validate_seed(conn, expected):
             OR EXISTS (SELECT 1 FROM business WHERE remembered <> '') AS login_data
     """).fetchone()["login_data"]:
         raise ValueError("The snapshot unexpectedly contains previous login data.")
+
+
+def validate_new_client(conn):
+    """Only a blank business with one unclaimed owner may be used for a new client."""
+    workspace = conn.execute("SELECT profile, sequences FROM business").fetchone()
+    if workspace["profile"].get("logo") or workspace["sequences"] != dict.fromkeys(TITLES, 0):
+        raise ValueError("The installer contains a business logo or previous voucher numbers.")
+    empty = conn.execute("""
+        SELECT (SELECT count(*) FROM staff) = 1
+           AND EXISTS (SELECT 1 FROM business JOIN staff ON staff.id = business.owner_id
+                       WHERE staff.password_hash IS NULL AND staff.details->>'role' = 'Super Admin')
+           AND NOT EXISTS (SELECT 1 FROM document)
+           AND NOT EXISTS (SELECT 1 FROM journal)
+           AND NOT EXISTS (SELECT 1 FROM movement)
+           AND NOT EXISTS (SELECT 1 FROM event)
+           AND NOT EXISTS (SELECT 1 FROM installation_license)
+           AND NOT EXISTS (SELECT 1 FROM master WHERE kind IN ('items', 'salesmen'))
+           AND (SELECT count(*) FROM master WHERE kind='parties') = 1
+           AND EXISTS (SELECT 1 FROM master WHERE kind='parties' AND details->>'name'='Purchase A/C')
+           AND EXISTS (SELECT 1 FROM master WHERE kind='cash' AND details->>'name'='Main Cash Counter')
+           AS clean
+    """).fetchone()
+    if not empty["clean"]:
+        raise ValueError("The installer requires a fresh client database with only starter accounts.")

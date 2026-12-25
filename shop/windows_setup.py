@@ -22,7 +22,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from .db import WORKSPACE_ID, check_schema, initialize, migrations, open_database
-from .installer_data import dump, file_digest, postgres_console, restore, validate_seed
+from .installer_data import dump, file_digest, postgres_console, restore, validate_new_client, validate_seed
 from .windows_desktop import close_desktop
 
 SERVICE = "FMSolutionsPostgreSQL18"
@@ -257,7 +257,7 @@ class Installation:
             if (self.data / "PG_VERSION").read_text().strip() != "18":
                 raise ValueError("The existing database needs a PostgreSQL major-version migration.")
             return
-        if self.state["ready"] or self.data.exists():
+        if self.state["ready"] or self.state.get("client_id") or self.data.exists():
             raise ValueError("The existing database files could not be identified.")
         staging = self.root / "postgres-initializing"
         if staging.exists():
@@ -329,19 +329,41 @@ class Installation:
             raise TimeoutError(f"The local PostgreSQL service could not start. See {log}.")
         raise TimeoutError("The local PostgreSQL service is unavailable. Check the Setup log.")
 
+    def client_database(self):
+        if "client_id" not in self.state:
+            return APP_ROLE, DATABASE
+        suffix = uuid.UUID(self.state["client_id"]).hex
+        return f"fm_shop_{suffix}", f"fm_client_{suffix}"
+
+    def begin_fresh_client(self):
+        role, database = self.client_database()
+        recovery = self.root / "recovery" / f"client-{uuid.uuid4().hex}"
+        recovery.mkdir(parents=True)
+        dump(self.bin, self.connection(role, database), recovery / "previous-business.dump")
+        # Keep the cluster identity for service verification. Each new business
+        # has its own database, credentials and license binding.
+        self.state.update(client_id=str(uuid.uuid4()), password=secrets.token_urlsafe(36),
+                          previous_sid=self.state["shop_sid"], shop_sid=interactive_user_sid(), ready=False)
+        self.save_state()
+
     def create_database(self, admin_dsn):
+        role, database = self.client_database()
         with open_database(admin_dsn) as conn:
             conn.autocommit = True
-            if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (APP_ROLE,)).fetchone():
-                verifier = conn.pgconn.encrypt_password(self.state["password"].encode(), APP_ROLE.encode(), b"scram-sha-256")
+            if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role,)).fetchone():
+                verifier = conn.pgconn.encrypt_password(self.state["password"].encode(), role.encode(), b"scram-sha-256")
                 conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
-                    sql.Identifier(APP_ROLE), sql.Literal(verifier.decode())))
+                    sql.Identifier(role), sql.Literal(verifier.decode())))
             owner = conn.execute("SELECT pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname=%s",
-                                 (DATABASE,)).fetchone()
+                                 (database,)).fetchone()
             if owner is None:
-                conn.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(sql.Identifier(DATABASE), sql.Identifier(APP_ROLE)))
-            elif owner["owner"] != APP_ROLE:
+                conn.execute(sql.SQL("CREATE DATABASE {} OWNER {} TEMPLATE template0").format(
+                    sql.Identifier(database), sql.Identifier(role)))
+            elif owner["owner"] != role:
                 raise ValueError("The existing database has an unexpected owner.")
+            if "client_id" in self.state:
+                conn.execute(sql.SQL("ALTER DATABASE {} SET fm_solutions.installation = {}").format(
+                    sql.Identifier(database), sql.Literal(self.state["client_id"])))
 
     def seed(self, dsn, directory):
         seed = directory / "shop-starting-data.dump"
@@ -354,6 +376,7 @@ class Installation:
             restore(self.bin, dsn, seed)
         with open_database(dsn) as conn:
             validate_seed(conn, manifest["baseline"])
+            validate_new_client(conn)
 
     def upgrade(self, dsn):
         with open_database(dsn) as conn:
@@ -373,7 +396,7 @@ class Installation:
             initialize(conn)
             check_schema(conn)
 
-    def provision(self, seed):
+    def provision(self, seed, *, fresh_client=False):
         if not self.state:
             if self.data.exists() or self.registered_service_image() or (self.root / "connection").exists():
                 raise ValueError("Existing database files require recovery before initialization.")
@@ -382,18 +405,25 @@ class Installation:
             self.save_state()
         self.init_cluster()
         admin = self.start()
-        dsn = self.connection(APP_ROLE, DATABASE)
+        if fresh_client and self.state["ready"]:
+            self.begin_fresh_client()
+        dsn = self.connection(*self.client_database())
         if self.state["ready"]:
             self.upgrade(dsn)
         else:
             self.create_database(admin)
             self.seed(dsn, seed)
-            self.state["ready"] = True
-            self.save_state()
         config = self.root / "connection"
         config.mkdir(exist_ok=True)
-        command(self.icacls, config, "/grant:r", f"*{self.state['shop_sid']}:(OI)(CI)RX")
+        previous_sid = self.state.get("previous_sid")
+        if previous_sid and previous_sid != self.state["shop_sid"]:
+            command(self.icacls, config, "/remove:g", f"*{previous_sid}", "/Q")
         write_file(config / "database.dsn", dsn + "\n")
+        command(self.icacls, config, "/grant:r", f"*{self.state['shop_sid']}:(OI)(CI)RX")
+        if not self.state["ready"]:
+            self.state["ready"] = True
+            self.state.pop("previous_sid", None)
+            self.save_state()
 
     def uninstall(self):
         close_desktop(self.app_path / "app" / "FM Solutions.exe")
@@ -407,6 +437,7 @@ def main():
     parser.add_argument("action", choices=("install", "prepare", "close-desktop", "uninstall"))
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--seed", type=Path)
+    parser.add_argument("--fresh-client", action="store_true")
     args = parser.parse_args()
     if args.action == "install" and args.seed is None:
         parser.error("--seed is required for install")
@@ -421,7 +452,7 @@ def main():
             return 0
         installation = Installation(args.app.resolve())
         if args.action == "install":
-            installation.provision(args.seed)
+            installation.provision(args.seed, fresh_client=args.fresh_client)
         elif args.action == "prepare":
             installation.prepare()
         else:

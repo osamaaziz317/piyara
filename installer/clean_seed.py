@@ -16,7 +16,7 @@ from psycopg.conninfo import make_conninfo
 
 from shop.db import MASTERS, WORKSPACE_ID, business, initialize, open_database
 from shop.importer import load_workspace, snapshot
-from shop.installer_data import dump, file_digest, postgres_console, release_baseline, restore, validate_seed
+from shop.installer_data import dump, file_digest, postgres_console, release_baseline, restore, validate_new_client, validate_seed
 
 
 NUMBERING = {
@@ -178,6 +178,7 @@ def build_seed(bin_dir, output):
             restore(bin_dir, check_dsn, seed)
             with open_database(check_dsn) as conn:
                 validate_seed(conn, baseline)
+                validate_new_client(conn)
                 if snapshot(conn, business(conn)) != clean:
                     raise ValueError("The restored seed does not match the clean workspace.")
             manifest = {"sha256": file_digest(seed), "baseline": baseline}

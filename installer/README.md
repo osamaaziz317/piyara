@@ -4,6 +4,8 @@ Use the setup package on Windows 11 x64. The operator approves the Windows admin
 
 The desktop needs an internet connection for its first license activation. The developer portal provides an activation code for each client and grants up to seven days of offline access after each successful enabled check.
 
+When Setup finds an existing installation, choose **Start fresh for a new client** for a separate database, activation and owner password. Setup saves the previous books in `%ProgramData%\FM Solutions\recovery\client-...\previous-business.dump` and retains the previous database. Choose **Keep the current business and update FM Solutions** for an ordinary upgrade. Silent updates and Database Repair preserve the active books.
+
 ## Build Setup.exe
 
 Install 64-bit Python 3.12 and Inno Setup 6.7.4 or later on the build machine. The build uses the Windows .NET Framework compiler for the bundled PostgreSQL service launcher. Obtain the PostgreSQL 18 x64 binary zip, a pinned Chromium x64 distribution with its notices, and the Microsoft Visual C++ x64 redistributable. Use the unpacked PostgreSQL directory that contains `bin`, `lib` and `share` and the Chromium directory that contains `chrome.exe`. Retain the exact vendor inputs or their hashes for repeat builds. [PostgreSQL downloads](https://www.postgresql.org/download/windows/) · [Chromium distribution](https://www.chromium.org/getting-involved/download-chromium/) · [Inno Setup](https://jrsoftware.org/inno-setup/downloads) · [Microsoft VC++ redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
@@ -20,7 +22,7 @@ Generate the starting books in a new output directory. The generator starts a di
 py -3.12 -m venv .venv-release
 .\.venv-release\Scripts\python -m pip install -r installer\requirements-windows.txt
 .\.venv-release\Scripts\python -m installer.clean_seed --pg-bin C:\release-inputs\pgsql\bin build\client-seed
-.\.venv-release\Scripts\python installer\build_setup.py --version 1.0.6 `
+.\.venv-release\Scripts\python installer\build_setup.py --version 1.0.7 `
   --license-config C:\release-inputs\fm-license.json `
   --postgres C:\release-inputs\pgsql `
   --chromium C:\release-inputs\chrome-win `
@@ -37,5 +39,5 @@ The build writes `dist\windows\FM Solutions Setup.exe` and its SHA-256 file. Run
 - If FM Solutions opens with an incomplete database setup message, close the app and run `FM Solutions Database Repair.exe` from the shop user's desktop. It uses the installed app and PostgreSQL files and resumes database setup. To compile the repair package from a staged release payload, pass `/DDatabaseRepair=1` to ISCC when compiling `installer\fm-solutions.iss`.
 - Setup and uninstall ask FM Solutions to close before stopping its database service. If the app asks about unsaved work, finish that work before retrying. Start Setup from the shop user's desktop so Windows can identify that account even if someone else supplies the UAC credentials.
 - Run the same release to retry an interrupted first install. The setup log contains the first failure. Service and data ownership checks run before any recovery actions. The automatic retry recognizes the committed seed by its manifest.
-- Ordinary uninstall removes the service and executables. The database and connection settings remain in `%ProgramData%\FM Solutions`. Reinstall on the same PC uses those books and the existing owner login.
+- Ordinary uninstall removes the service and executables. The database and connection settings remain in `%ProgramData%\FM Solutions`. On reinstall, choose the current business to resume with the existing owner login.
 - Before a schema upgrade, Setup places the previous application and an archive of the current database under `%ProgramData%\FM Solutions\recovery`. For recovery, restore that archive to a separate empty PostgreSQL database, validate the totals, then switch back to the paired application with the recovered books. Keep a copy of the whole recovery directory while resolving the incident.

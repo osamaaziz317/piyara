@@ -81,7 +81,7 @@ const groups = [
 const rootDefaults = {accounting: 'accounting.ledger', reports: 'reports.financial', setup: 'setup.profile'};
 const categories = new Map(groups.map(group => [group.id, group]));
 const app = document.querySelector('#application');
-const version = '0.1.0';
+const version = '1.0.7';
 const desktop = window.fmDesktop || {};
 const expanded = new Set();
 const pkClock = new Intl.DateTimeFormat('en-PK', {
