@@ -3,6 +3,7 @@
 import hmac
 import re
 import secrets
+from contextlib import contextmanager
 from datetime import UTC
 from pathlib import Path
 from typing import Annotated, Literal
@@ -15,8 +16,10 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, StringConstraints
+from psycopg import OperationalError
+from psycopg.errors import UniqueViolation
 
-from . import config, store, security
+from . import config, database, security, store
 
 PORTAL_ROOT = Path(__file__).resolve().parents[1]
 TOKEN_PATTERN = r"^[A-Za-z0-9_-]{43,128}$"
@@ -84,14 +87,29 @@ def display_licenses(licenses):
     return rows
 
 
-def create_app(*, public_origin: str | None = None):
-    store.configure_developer()
+def create_app(*, public_origin: str | None = None, database_url: str | None = None):
     origin = configured_origin(public_origin)
     key = security.signing_key(config.SIGNING_KEY)
+    admin_username, password_hash = store.developer_credentials()
+    if database_url:
+        database.configure(database_url, admin_username, password_hash)
+    else:
+        store.configure_developer(admin_username, password_hash)
+
+    @contextmanager
+    def transaction():
+        if database_url:
+            with database.connect(database_url) as conn:
+                yield conn
+        else:
+            with store.locked():
+                yield store
+
     secure = origin.startswith("https://")
     cookie_prefix = "__Host-" if secure else ""
     session_cookie = cookie_prefix + "fm_portal_session"
     csrf_cookie = cookie_prefix + "fm_portal_csrf"
+    notice_prefix = cookie_prefix + "fm_portal_notice_"
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=PORTAL_ROOT / "static"), name="static")
@@ -133,6 +151,10 @@ def create_app(*, public_origin: str | None = None):
     async def invalid_request(_request, _error):
         return JSONResponse({"detail": "Invalid request."}, status_code=422)
 
+    @app.exception_handler(OperationalError)
+    async def database_unavailable(_request, _error):
+        return JSONResponse({"detail": "The portal database is temporarily unavailable."}, status_code=503)
+
     def set_cookie(response, name, value, max_age=12 * 60 * 60):
         response.set_cookie(name, value, max_age=max_age, secure=secure, httponly=True, samesite="strict")
 
@@ -168,21 +190,23 @@ def create_app(*, public_origin: str | None = None):
                 raise ExpiredLoginForm(reason)
             raise HTTPException(403, "The form expired. Reload the page and try again.")
 
-    def signed_in_developer(request: Request):
+    def signed_in_developer(request, db):
         token = request.cookies.get(session_cookie, "")
         if re.fullmatch(TOKEN_PATTERN, token):
-            with store.locked():
-                username = store.session_developer(token)
-            if username:
+            username = db.session_developer(token)
+            if username == admin_username:
                 return username
         raise HTTPException(303, headers={"Location": "/login"})
 
-    Developer = Annotated[str, Depends(signed_in_developer)]
     CheckForm = Annotated[None, Depends(csrf_check)]
 
-    def activation_redirect(request, code, label):
-        notice_id = store.save_activation_notice(request.cookies[session_cookie], code, label)
-        return RedirectResponse(f"/?notice={notice_id}", status_code=303)
+    def activation_redirect(request, db, code):
+        # The short-lived cookie carries the code across workers. The database
+        # holds only hashes and allows this session to collect the notice once.
+        notice_id = db.save_activation_notice(request.cookies[session_cookie], code)
+        response = RedirectResponse(f"/?notice={notice_id}", status_code=303)
+        set_cookie(response, notice_prefix + notice_id, code, max_age=120)
+        return response
 
     @app.get("/login")
     def login_page(request: Request):
@@ -197,10 +221,10 @@ def create_app(*, public_origin: str | None = None):
     ):
         username = username.strip().lower()
         token = None
-        with store.locked():
-            saved_hash = store.developer_hash(username)
+        with transaction() as db:
+            saved_hash = db.developer_hash(username) if username == admin_username else None
             if security.check_password(password, saved_hash):
-                token = store.create_session(username, saved_hash)
+                token = db.create_session(username, saved_hash)
         if not token:
             return page(request, "login.html", {"username": username, "error": "Username or password is incorrect."}, 401)
         response = RedirectResponse("/", status_code=303)
@@ -209,67 +233,81 @@ def create_app(*, public_origin: str | None = None):
         return response
 
     @app.post("/logout")
-    def logout(request: Request, developer: Developer, form: CheckForm):
-        with store.locked():
-            store.delete_session(request.cookies[session_cookie])
+    def logout(request: Request, form: CheckForm):
+        with transaction() as db:
+            signed_in_developer(request, db)
+            db.delete_session(request.cookies[session_cookie])
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie(session_cookie, secure=secure, httponly=True, samesite="strict")
         set_cookie(response, csrf_cookie, secrets.token_urlsafe(32))
         return response
 
     @app.get("/")
-    def dashboard_page(request: Request, developer: Developer, notice: str | None = None):
-        context = {"developer_username": developer}
-        with store.locked():
-            context["rows"] = display_licenses(store.license_rows())
+    def dashboard_page(request: Request, notice: str | None = None):
+        notice_cookie = None
+        with transaction() as db:
+            context = {"developer_username": signed_in_developer(request, db)}
+            context["rows"] = display_licenses(db.license_rows())
             if notice == "empty-label":
                 context["error"] = "Enter a client name."
-            elif notice:
-                result = store.take_activation_notice(request.cookies[session_cookie], notice)
-                if result:
-                    context["activation_code"], context["code_label"] = result
-        return page(request, "dashboard.html", context)
+            elif notice and re.fullmatch(r"[A-Za-z0-9_-]{22}", notice):
+                notice_cookie = notice_prefix + notice
+                code = request.cookies.get(notice_cookie, "")
+                if re.fullmatch(r"[A-Za-z0-9_-]{32}", code):
+                    label = db.take_activation_notice(request.cookies[session_cookie], notice, code)
+                    if label:
+                        context.update(activation_code=code, code_label=label)
+                if "activation_code" not in context:
+                    context["message"] = (
+                        "The one-time code is no longer visible. If the client is awaiting activation, "
+                        "use Replace activation code in the Access column to issue a new one."
+                    )
+            response = page(request, "dashboard.html", context)
+        if notice_cookie:
+            response.delete_cookie(notice_cookie, secure=secure, httponly=True, samesite="strict")
+        return response
 
     @app.post("/licenses")
     def add_license(request: Request, form: CheckForm, label: Annotated[str, Form(max_length=100)]):
         label = label.strip()
-        with store.locked():
-            developer = signed_in_developer(request)
+        with transaction() as db:
+            developer = signed_in_developer(request, db)
             if not label:
                 return RedirectResponse("/?notice=empty-label", status_code=303)
-            code = store.create_license(label, developer)
-            return activation_redirect(request, code, label)
+            code = db.create_license(label, developer)
+            return activation_redirect(request, db, code)
 
     @app.post("/licenses/{license_id}/delete")
-    def delete_license(license_id: UUID, developer: Developer, form: CheckForm):
-        with store.locked():
-            store.delete_license(license_id, developer)
+    def delete_license(request: Request, license_id: UUID, form: CheckForm):
+        with transaction() as db:
+            db.delete_license(license_id, signed_in_developer(request, db))
         return RedirectResponse("/", status_code=303)
 
     @app.post("/licenses/{license_id}/access")
     def update_access(
-        license_id: UUID, developer: Developer, form: CheckForm, enabled: Annotated[Literal["true", "false"], Form()]
+        request: Request, license_id: UUID, form: CheckForm, enabled: Annotated[Literal["true", "false"], Form()]
     ):
-        with store.locked():
-            if not store.set_access(license_id, enabled == "true", developer):
+        with transaction() as db:
+            developer = signed_in_developer(request, db)
+            if not db.set_access(license_id, enabled == "true", developer):
                 raise HTTPException(404, "Client license not found.")
         return RedirectResponse("/", status_code=303)
 
     @app.post("/licenses/{license_id}/replace")
     def replace(request: Request, license_id: UUID, form: CheckForm):
-        with store.locked():
-            developer = signed_in_developer(request)
-            result = store.replace_device(license_id, developer)
-            if result is None:
+        with transaction() as db:
+            developer = signed_in_developer(request, db)
+            code = db.replace_device(license_id, developer)
+            if code is None:
                 raise HTTPException(404, "Client license not found.")
-            return activation_redirect(request, *result)
+            return activation_redirect(request, db, code)
 
     @app.post("/api/v1/activate")
     def activate(body: Activation):
         try:
-            with store.locked():
-                state = store.activate(body.installation_id, body.code, body.device_token)
-        except store.InstallationConflict:
+            with transaction() as db:
+                state = db.activate(body.installation_id, body.code, body.device_token)
+        except (store.InstallationConflict, UniqueViolation):
             raise HTTPException(409, "An installation is already registered with these details.") from None
         if state is None:
             raise HTTPException(403, "This activation code is invalid, expired, or already in use.")
@@ -280,8 +318,8 @@ def create_app(*, public_origin: str | None = None):
         scheme, _, credential = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not re.fullmatch(TOKEN_PATTERN, credential):
             raise HTTPException(401, "Device authorization required.", headers={"WWW-Authenticate": "Bearer"})
-        with store.locked():
-            state = store.heartbeat(
+        with transaction() as db:
+            state = db.heartbeat(
                 body.installation_id, credential, body.username or None,
                 body.app_state, body.applied_version, body.applied_enabled,
             )

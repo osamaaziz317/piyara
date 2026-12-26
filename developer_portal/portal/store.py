@@ -28,13 +28,17 @@ class InstallationConflict(ValueError):
     pass
 
 
-def configure_developer():
+def developer_credentials():
     username = config.ADMIN_USERNAME.strip().lower()
     hashed = config.ADMIN_PASSWORD_HASH
     if not re.fullmatch(r"[a-z0-9._@-]{1,80}", username):
         raise RuntimeError("Set a valid config.ADMIN_USERNAME.")
     if not re.fullmatch(r"[0-9a-f]{32}\$[0-9a-f]{64}", hashed):
         raise RuntimeError("Set config.ADMIN_PASSWORD_HASH using python -m portal admin developer.")
+    return username, hashed
+
+
+def configure_developer(username, hashed):
     with locked():
         if DEVELOPERS.get(username) != hashed:
             set_developer(username, hashed)
@@ -84,7 +88,7 @@ def replace_device(license_id, developer):
                installation_id=None, device_hash=None, last_seen=None, username=None,
                app_state=None, applied_version=None, applied_enabled=None, version=row["version"] + 1)
     audit(license_id, developer, "replacement", row["version"])
-    return code, row["label"]
+    return code
 
 
 def set_access(license_id, enabled, developer):
@@ -154,7 +158,7 @@ def session_developer(token):
     return row["username"] if row and row["expires_at"] > now() else None
 
 
-def save_activation_notice(token, code, label):
+def save_activation_notice(token, code):
     # Each tab gets its own redirect. Only that session can collect the code.
     notices = SESSIONS[digest(token)].setdefault("notices", {})
     current = now()
@@ -162,16 +166,18 @@ def save_activation_notice(token, code, label):
         if notices[key]["expires_at"] <= current:
             del notices[key]
     notice_id = secrets.token_urlsafe(16)
-    notices[notice_id] = dict(code=code, label=label, expires_at=current + timedelta(minutes=2))
+    notices[notice_id] = dict(activation_hash=digest(code), expires_at=current + timedelta(minutes=2))
     return notice_id
 
 
-def take_activation_notice(token, notice_id):
+def take_activation_notice(token, notice_id, code):
     session = SESSIONS.get(digest(token))
     if session:
         notice = session.get("notices", {}).pop(notice_id, None)
-        if notice and notice["expires_at"] > now():
-            return notice["code"], notice["label"]
+        if notice and notice["expires_at"] > now() and notice["activation_hash"] == digest(code):
+            for row in LICENSES.values():
+                if row["deleted_at"] is None and row["activation_hash"] == notice["activation_hash"]:
+                    return row["label"]
     return None
 
 
