@@ -61,6 +61,8 @@ In the Vercel project settings, set **Root Directory** to `developer_portal` and
 
 Connect a dedicated PostgreSQL database to the project before deploying. Set the production environment variable `PORTAL_DATABASE_URL` to its connection string, or use the integration's `POSTGRES_URL` or `DATABASE_URL`. Use a separate test database for previews. The portal requires permission to create its tables and initializes them on startup. Keep the existing signing key so installed desktops can verify access decisions.
 
+The Git build skips deployments when all three database variables are empty. After connecting the database, trigger a new deployment. For preview sign-in, open the unique deployment URL shown in the GitHub check. The portal uses Vercel's `VERCEL_URL` for the preview form origin.
+
 Open `https://piyara-t9to.vercel.app/login` after deployment and sign in with the credentials from `portal/config.py`. If the deployment domain changes, update the HTTPS origin in `asgi.py`.
 
 When upgrading from the in-memory deployment, record existing client labels before switching. Those workers hold the only copies of the old license records. Recreate missing licenses and activate affected desktops after switching to PostgreSQL.

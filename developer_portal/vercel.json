@@ -1,0 +1,4 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "ignoreCommand": "test -z \"${PORTAL_DATABASE_URL:-${POSTGRES_URL:-$DATABASE_URL}}\""
+}
