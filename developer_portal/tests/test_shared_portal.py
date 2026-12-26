@@ -115,6 +115,31 @@ class SharedPortal(unittest.TestCase):
         self.assertEqual([page.status_code for page in pages], [200, 200])
         self.assertEqual(sum('id="activation-code"' in page.text for page in pages), 1)
 
+    def test_unused_license_and_copied_code_survive_refresh_and_new_login(self):
+        created = self.post(self.first, "/licenses", label="Phone trial")
+        location = created.headers["location"]
+        issued = self.first.get(location)
+        code = re.search(r'<code id="activation-code">([^<]+)</code>', issued.text)[1]
+        license_id = re.search(r'action="/licenses/([^/]+)/access"', issued.text)[1]
+
+        restarted = self.worker()
+        restarted.cookies.update(self.first.cookies)
+        for path in ("/", location):
+            page = restarted.get(path)
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(f'action="/licenses/{license_id}/access"', page.text)
+            self.assertNotIn(code, page.text)
+
+        self.assertEqual(self.post(restarted, "/logout").status_code, 303)
+        fresh = self.worker()
+        self.sign_in(fresh)
+        dashboard = fresh.get("/")
+        self.assertEqual(dashboard.text.count('class="client-label">Phone trial'), 1)
+        self.assertIn(f'action="/licenses/{license_id}/access"', dashboard.text)
+        self.assertIn("Awaiting activation", dashboard.text)
+        device = {"installation_id": str(uuid.uuid4()), "device_token": secrets.token_urlsafe(32)}
+        self.assert_enabled(fresh.post("/api/v1/activate", json={**device, "code": code}), device)
+
     def test_failed_notice_rolls_back_the_new_license(self):
         with patch.object(database.PortalConnection, "save_activation_notice", side_effect=psycopg.OperationalError):
             response = self.post(self.first, "/licenses", label="Interrupted")
