@@ -216,6 +216,7 @@ time { white-space: nowrap; }
   .account .secondary { padding-inline: 9px; font-size: .77rem; }
   .dashboard { gap: 14px; padding-block: 24px; }
   .backup-actions { display: grid; grid-template-columns: 1.5fr 1fr; width: 100%; gap: 8px; }
+  .key-download { grid-column: 1 / -1; }
   .backup-button { width: 100%; min-height: 42px; padding-inline: 10px; }
   .create-license, .table-heading { padding-inline: 14px; }
   th:first-child, td:first-child { padding-left: 14px; }

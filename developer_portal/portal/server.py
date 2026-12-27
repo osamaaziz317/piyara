@@ -40,13 +40,15 @@ def prepare_volume(directory):
         raise RuntimeError("The portal account cannot write to the data directory.")
 
 
-def provision(directory, origin):
+def provision(directory, origin, *, recovered_key=None, recovery_backup=None):
     """Create new installation credentials on the volume, then reuse them across boots."""
     private = directory / "private"
+    if recovered_key is not None and private.exists():
+        raise RuntimeError("Refusing to overwrite portal credentials.")
     if not private.exists():
         if any((directory / name).exists() for name in ("portal_state.py", "portal-state.txt")):
             raise RuntimeError("Restore the missing credentials before opening an existing portal.")
-        key = Ed25519PrivateKey.generate()
+        key = recovered_key if recovered_key is not None else Ed25519PrivateKey.generate()
         password = secrets.token_urlsafe(24)
         values = {
             "signing_key": security.encode(key.private_bytes_raw()),
@@ -55,6 +57,10 @@ def provision(directory, origin):
         # Publish the initial login and its verifier together, even if startup is interrupted.
         with tempfile.TemporaryDirectory(dir=directory) as scratch:
             temp = Path(scratch)
+            if recovery_backup is not None:
+                from .recovery import FILENAME
+
+                (temp / FILENAME).write_bytes(recovery_backup)
             (temp / "server.json").write_text(json.dumps(values), encoding="utf-8")
             (temp / "developer-login.txt").write_text(
                 f"Portal  {origin}/login\nUsername  developer\nPassword  {password}\n", encoding="utf-8"
@@ -73,8 +79,16 @@ def main():
     directory = data_directory()
     prepare_volume(directory)
     initial_login = None
-    if os.getenv("RAILWAY_PROJECT_ID"):
+    external_credentials = os.getenv("PORTAL_SIGNING_KEY") or os.getenv("PORTAL_ADMIN_PASSWORD_HASH")
+    if os.getenv("RAILWAY_PROJECT_ID") or (not external_credentials and (directory / "private").is_dir()):
+        from .recovery import prepare_for_recipient
+
         credentials = provision(directory, os.environ["PORTAL_PUBLIC_ORIGIN"])
+        try:
+            prepare_for_recipient(directory / "private", security.signing_key(credentials["signing_key"]),
+                                  Path(__file__).with_name("recovery-recipient.json"))
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            print("Could not prepare the encrypted backup. Check the recipient settings and volume.")
         os.environ["PORTAL_SIGNING_KEY"] = credentials["signing_key"]
         os.environ["PORTAL_ADMIN_PASSWORD_HASH"] = credentials["password_hash"]
         initial_login = directory / "private" / "developer-login.txt"
@@ -83,7 +97,7 @@ def main():
 
     from .app import create_app
 
-    app = create_app(initial_login=initial_login)
+    app = create_app(initial_login=initial_login, recovery_directory=directory / "private")
     uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "8000")), access_log=False)
 
 

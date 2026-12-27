@@ -5,13 +5,41 @@ The portal saves licenses, device bindings, sessions, presence and access histor
 ## Back up and move clients
 
 1. Sign in and click **Download backup** next to **Client licenses**. Save the dated `FM-clients-…-UTC.json` file somewhere private outside the hosting account. It is readable without a password. Keep it out of Git and avoid sharing it with clients.
-2. Before switching hosts, download a fresh copy after the final license changes. Set up another instance of this portal on persistent storage and sign in with its own developer login.
+2. Before switching hosts, download a fresh copy after the final license changes. To keep the same signing identity, follow the recovery steps below before starting the new portal. Sign in there with its new developer login.
 3. Click **Restore**, choose your original JSON file and check the source address, date and license count. Click **Restore clients**. The dashboard reports how many licenses were added or skipped. Refresh and check the list before switching desktops.
-4. If the portal URL or verification key changed, use the **fm-license.json** link in the restore message to get the new public desktop settings. Update the desktop configuration or installer, then use **Replace device** for previously activated clients and provide the new codes. Test one desktop before switching the rest. An import does not redirect existing installations.
+4. If only the address changed, Demo 1.0.4 and FM 1.2.1 can use the new URL when activation is required or the offline grant expires. For a linked client changing addresses, use **Replace device** to issue a fresh code. If the signing key changed, update the trusted desktop configuration or installers first. Test one desktop before switching the rest. An import does not redirect existing installations.
 
-The backup includes all current licenses, including disabled ones, device associations, activation and device credential hashes, last check-in information and the matching access history. It excludes deleted clients, developer passwords, browser sessions, raw codes, private keys and shop books. Save the underlying volume separately if you need to recover the same signing identity.
+The backup includes all current licenses, including disabled ones, device associations, activation and device credential hashes, last check-in information and the matching access history. It excludes deleted clients, developer passwords, browser sessions, raw codes, private keys and shop books.
 
 Restore adds missing license IDs in one file update. IDs that already exist, including deleted IDs, are skipped. A conflicting device or activation credential stops the entire import. For a complete migration use a fresh destination and the latest backup. Both download and restore have a 5 MiB file limit. The portal checks the signature using the public key inside the file. Only import backups from a trusted source because this check alone cannot establish who supplied a file.
+
+## Recover the portal signing identity
+
+**Signing key backup** downloads the same encrypted `FM-signing-key.fmkey` file on every click. Store it off the hosting service with the original public `fm-license.json` and the latest client JSON. Keep the separate recovery password in a password manager or another secure location. The developer login cannot unlock the file. The dashboard never generates, changes or reveals this password. Keep a fresh copy after a signing key change.
+
+Run these commands from `developer_portal` with its requirements installed. The password prompt is local. Use a trusted copy of the original public settings, such as the file from your desktop build. Verify the archive without changing any installation.
+
+```powershell
+python -B -m portal.recovery verify FM-signing-key.fmkey --config fm-license.json
+```
+
+On the destination host, stop the service and choose an empty, private directory on its persistent disk. Run the restore as the service account. Replace the example origin and directory with the real values.
+
+```powershell
+python -B -m portal.recovery restore FM-signing-key.fmkey --config fm-license.json --origin https://new.example.com --data ./data
+```
+
+The command checks the signed archive, decrypts the key and verifies its public identity before writing credentials. It refuses a populated directory. Save the new login from `private/developer-login.txt` before signing in. Set `PORTAL_PUBLIC_ORIGIN` to the new HTTPS address. For Docker, mount the recovered directory at `/app/data`, use the default state location and leave external key and password overrides unset. For a local test, use the default loopback address and `python -B -m portal`. Then restore the client JSON using **Restore**. Never upload an unencrypted private key to the dashboard.
+
+### Prepare a backup on another installation
+
+An operator with access to a provisioned volume can make the one-time download available. Run as the portal account, using a new password file in a private directory outside the application and data volume.
+
+```powershell
+python -B -m portal.recovery prepare --data ./data --password-file ../private/recovery-password.txt
+```
+
+Move the generated password to separate secure storage. This command refuses to overwrite either file. A managed deployment can instead supply a one-time `portal/recovery-recipient.json` with the original `public_key` and an RSA-3072 public PEM in `recipient`. The server seals the generated password to that owner key. Only the owner workstation uses `recovery.receive_password` with the matching temporary private key. After verifying the saved password, remove the temporary recipient configuration from the next deployment. Existing backups are preserved.
 
 ## Railway deployment
 
@@ -77,7 +105,7 @@ Create a client license and copy its activation code when it appears. It is vali
 
 Connected desktops check every 30 seconds. Each successful enabled check grants seven days of offline access. During an outage the desktop locks at the last signed expiry. A verified suspension locks it immediately.
 
-Demo 1.0.3 accepts an editable HTTPS portal URL or a link ending in `/login`. Before sending an activation code, it asks `/api/v1/identity` to prove that the configured origin and a fresh challenge match the desktop's trusted public key. A new address works with the same signing identity. For a new signing key, the provider must update the desktop’s trusted public configuration. Changing the address alone cannot change that trust.
+Demo 1.0.4 and Original FM 1.2.1 accept an editable HTTPS portal URL or a link ending in `/login`. Before sending an activation code, they ask `/api/v1/identity` to prove that the configured origin and a fresh challenge match the desktop's trusted public key. A new address works with the same signing identity. For a new signing key, the provider must update the desktop’s trusted public configuration.
 
 The dashboard separates activation, software status and the access switch. **Running** means the demo recently reported that it was open. **Closed** means it reported a normal exit. A crash, sleep or network failure can prevent this last message. After 90 seconds without a fresh check-in, the last open state becomes **No signal**. **Connected** means an older client or service sent a check-in without reporting window status. Last user and last contact are historical. The dashboard refreshes every 15 seconds while visible.
 

@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, StringConstraints
 
-from . import backup, config, security, store
+from . import backup, config, recovery, security, store
 from .storage import STATE_FILENAME, LocalFile, StorageError
 
 PORTAL_ROOT = Path(__file__).resolve().parents[1]
@@ -106,7 +106,7 @@ def display_licenses(licenses):
 
 
 def create_app(*, public_origin: str | None = None, state_path: str | Path | None = None,
-               initial_login: Path | None = None):
+               initial_login: Path | None = None, recovery_directory: Path | None = None):
     if public_origin is None:
         public_origin = os.getenv("PORTAL_PUBLIC_ORIGIN")
     origin = configured_origin(public_origin)
@@ -241,6 +241,16 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
             "Content-Disposition": f'attachment; filename="{filename}"',
         })
 
+    @app.post("/backups/signing-key")
+    def download_signing_key(request: Request, form: CheckForm):
+        local_file.run(lambda state: signed_in_developer(request, state))
+        data = recovery.published_backup(recovery_directory, public_key)
+        if data is None:
+            raise HTTPException(404, "No verified signing key backup is available.")
+        return Response(data, media_type="application/octet-stream", headers={
+            "Content-Disposition": f'attachment; filename="{recovery.FILENAME}"',
+        })
+
     @app.post("/backups/restore")
     def restore_backup(request: Request, form: CheckForm, file: UploadFile):
         local_file.run(lambda state: signed_in_developer(request, state))
@@ -312,6 +322,7 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
         def render(state):
             notice_cookie = None
             context = {"developer_username": signed_in_developer(request, state)}
+            context["key_backup_ready"] = recovery.published_backup(recovery_directory, public_key) is not None
             context["rows"] = display_licenses(state.license_rows())
             if notice == "empty-label":
                 context["error"] = "Enter a client name."

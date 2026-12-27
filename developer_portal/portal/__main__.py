@@ -27,7 +27,8 @@ def local_app(directory=None):
     login = directory / "private" / "developer-login.txt"
     if login.exists():
         print(f"Save your local login from {login} before signing in.")
-    return create_app(state_path=directory / STATE_FILENAME, initial_login=login)
+    return create_app(state_path=directory / STATE_FILENAME, initial_login=login,
+                      recovery_directory=directory / "private")
 
 
 def main():
