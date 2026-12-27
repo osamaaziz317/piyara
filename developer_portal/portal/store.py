@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, PositiveInt, model_validator
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
 
 from . import config
 from .security import digest
@@ -56,6 +56,7 @@ class License(TypedDict):
     last_seen: AwareDatetime | None
     username: str | None
     app_state: Literal["login", "signed_in", "locked"] | None
+    desktop_open: NotRequired[bool | None]
     applied_version: PositiveInt | None
     applied_enabled: bool | None
     deleted_at: AwareDatetime | None
@@ -132,6 +133,7 @@ class PortalState(BaseModel):
         row.update(activation_hash=digest(code), activation_expires_at=now() + timedelta(days=7),
                    installation_id=None, device_hash=None, last_seen=None, username=None,
                    app_state=None, applied_version=None, applied_enabled=None, version=row["version"] + 1)
+        row.pop("desktop_open", None)
         self.audit(license_id, developer, "replacement", row["version"])
         return code
 
@@ -162,18 +164,21 @@ class PortalState(BaseModel):
         row.update(installation_id=installation_id, device_hash=hashed)
         return dict(row)
 
-    def heartbeat(self, installation_id, credential, username, app_state, applied_version, applied_enabled):
+    def heartbeat(self, installation_id, credential, username, app_state, applied_version, applied_enabled,
+                  desktop_open=None):
         row = next((r for r in self.licenses.values() if r["deleted_at"] is None and
                     r["installation_id"] == installation_id and r["device_hash"] == digest(credential)), None)
         if row is None:
             return None
-        row.update(last_seen=now(), username=username if username is not None else row["username"], app_state=app_state)
+        row.update(last_seen=now(), username=username if username is not None else row["username"],
+                   app_state=app_state, desktop_open=desktop_open)
         if row["version"] == applied_version and row["enabled"] == applied_enabled:
             row.update(applied_version=applied_version, applied_enabled=applied_enabled)
         return dict(row)
 
     def license_rows(self):
-        return [dict(r, online=bool(r["last_seen"] and r["last_seen"] > now() - timedelta(seconds=90)),
+        cutoff = now() - timedelta(seconds=90)
+        return [dict(r, online=bool(r.get("desktop_open") is not False and r["last_seen"] and r["last_seen"] > cutoff),
                      has_device=r["installation_id"] is not None)
                 for r in sorted(self.licenses.values(), key=lambda r: (r["label"].lower(), r["id"]))
                 if r["deleted_at"] is None]

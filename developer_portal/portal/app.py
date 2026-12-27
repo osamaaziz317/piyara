@@ -1,4 +1,4 @@
-"""FastAPI browser dashboard and the two FM Solutions device endpoints."""
+"""FastAPI browser dashboard and FM Solutions device endpoints."""
 
 import hmac
 import os
@@ -30,6 +30,10 @@ class ExpiredLoginForm(Exception):
         self.reason = reason
 
 
+class PortalChallenge(BaseModel):
+    challenge: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{43}$")]
+
+
 class Activation(BaseModel):
     installation_id: UUID
     code: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{32}$")]
@@ -40,6 +44,7 @@ class Heartbeat(BaseModel):
     installation_id: UUID
     username: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] | None = None
     app_state: Literal["login", "signed_in", "locked"]
+    desktop_open: Annotated[bool, Field(strict=True)] | None = None
     applied_version: Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)] | None = None
     applied_enabled: Annotated[bool, Field(strict=True)] | None = None
 
@@ -67,7 +72,20 @@ def display_licenses(licenses):
         seen = license["last_seen"]
         has_device = license["has_device"]
         enabled = license["enabled"]
-        state = states.get(license["app_state"], "Waiting for first check") if has_device else None
+        desktop_open = license.get("desktop_open")
+        online = license["online"]
+        state = None
+        if not has_device:
+            software = None
+        elif desktop_open is False:
+            software = "Closed"
+        elif online:
+            software = "Running" if desktop_open is True else "Connected"
+            state = states.get(license["app_state"])
+        elif seen:
+            software, state = "No signal", "Offline or closed"
+        else:
+            software = "Waiting for first check"
         pending = has_device and (
             license["applied_version"] != license["version"] or license["applied_enabled"] != enabled
         )
@@ -75,7 +93,8 @@ def display_licenses(licenses):
             "id": str(license["id"]),
             "label": license["label"],
             "username": license["username"],
-            "online": bool(license["online"]),
+            "online": online,
+            "software": software,
             "seen_iso": seen.isoformat() if seen else None,
             "seen_display": seen.astimezone(UTC).strftime("%d %b %Y, %H:%M UTC") if seen else None,
             "state_label": state,
@@ -302,7 +321,7 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
                 if re.fullmatch(r"[A-Za-z0-9_-]{32}", code):
                     label = state.take_activation_notice(request.cookies[session_cookie], notice, code)
                     if label:
-                        context.update(activation_code=code, code_label=label)
+                        context.update(activation_code=code, code_label=label, portal_url=origin)
                 if "activation_code" not in context:
                     context["message"] = (
                         "The one-time code is no longer visible. If the client is awaiting activation, "
@@ -356,6 +375,12 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
 
         return local_file.run(replace_code)
 
+    @app.post("/api/v1/identity")
+    def portal_identity(body: PortalChallenge):
+        # Allow a desktop to check a new address before disclosing its activation code.
+        message = b"FM Solutions portal v1\0" + origin.encode() + b"\0" + body.challenge.encode("ascii")
+        return {"proof": security.encode(key.sign(message))}
+
     @app.post("/api/v1/activate")
     def activate(body: Activation):
         try:
@@ -373,7 +398,7 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
             raise HTTPException(401, "Device authorization required.", headers={"WWW-Authenticate": "Bearer"})
         state = local_file.run(lambda data: data.heartbeat(
             body.installation_id, credential, body.username or None,
-            body.app_state, body.applied_version, body.applied_enabled,
+            body.app_state, body.applied_version, body.applied_enabled, body.desktop_open,
         ))
         if state is None:
             raise HTTPException(401, "Device authorization required.", headers={"WWW-Authenticate": "Bearer"})

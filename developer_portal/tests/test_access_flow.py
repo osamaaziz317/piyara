@@ -79,6 +79,58 @@ class LoginForm(PortalTest):
 
 
 class AccessFlow(PortalTest):
+    def test_portal_proof_binds_the_configured_origin_and_challenge(self):
+        challenge = secrets.token_urlsafe(32)
+        result = self.client.post("/api/v1/identity", json={"challenge": challenge})
+        self.assertEqual(result.status_code, 200)
+        message = b"FM Solutions portal v1\0" + ORIGIN.encode() + b"\0" + challenge.encode()
+        self.key.public_key().verify(security.decode(result.json()["proof"]), message)
+        self.assertFalse(self.path.exists())
+        bad = self.client.post("/api/v1/identity", json={"challenge": "invalid"})
+        self.assertEqual(bad.status_code, 422)
+
+    def test_software_presence_is_independent_from_activation_and_access(self):
+        self.client.get("/login")
+        self.form("/login", username="developer", password=self.password)
+        license_id, device = self.register("Presence check")
+        self.assertIn("Awaiting activation", self.client.get("/").text)
+        self.assertEqual(self.activate(device).status_code, 200)
+        self.assertIn("Waiting for first check", self.client.get("/").text)
+
+        def report(is_open, state="login", token=device["device_token"]):
+            return self.client.post("/api/v1/heartbeat", json={
+                "installation_id": device["installation_id"], "desktop_open": is_open, "app_state": state,
+            }, headers={"Authorization": "Bearer " + token})
+
+        self.assertEqual(report(True).status_code, 200)
+        self.assertIn(">At login<", self.client.get("/").text)
+        self.assertEqual(report(True, "signed_in").status_code, 200)
+        self.assertEqual(report(False, token=secrets.token_urlsafe(32)).status_code, 401)
+        self.assertEqual(report("false").status_code, 422)
+        page = self.client.get("/").text
+        self.assertIn(">Activated<", page)
+        self.assertIn(">Running<", page)
+        self.assertIn(">Signed in<", page)
+        seen = datetime.fromisoformat(self.state()["licenses"][license_id]["last_seen"])
+        with patch("portal.store.now", return_value=seen + timedelta(seconds=90)):
+            page = self.client.get("/").text
+            self.assertIn(">No signal<", page)
+            self.assertNotIn(">Signed in<", page)
+            self.assertNotIn(">Closed<", page)
+        self.assertEqual(report(False).status_code, 200)
+        page = self.client.get("/").text
+        self.assertIn(">Closed<", page)
+        self.assertIn(">Activated<", page)
+        self.assertTrue(self.state()["licenses"][license_id]["enabled"])
+        self.assertEqual(report(True, "locked").status_code, 200)
+        self.assertIn(">Locked<", self.client.get("/").text)
+        self.assertEqual(self.heartbeat(device).status_code, 200)
+        self.assertIn(">Connected<", self.client.get("/").text)
+        self.form(f"/licenses/{license_id}/replace")
+        page = self.client.get("/").text
+        self.assertIn("Awaiting activation", page)
+        self.assertNotIn(">Connected<", page)
+
     def form(self, path, **fields):
         return self.client.post(
             path, data={"csrf_token": self.client.cookies["fm_portal_csrf"], **fields},

@@ -77,6 +77,10 @@ Create a client license and copy its activation code when it appears. It is vali
 
 Connected desktops check every 30 seconds. Each successful enabled check grants seven days of offline access. During an outage the desktop locks at the last signed expiry. A verified suspension locks it immediately.
 
+Demo 1.0.3 accepts an editable HTTPS portal URL or a link ending in `/login`. Before sending an activation code, it asks `/api/v1/identity` to prove that the configured origin and a fresh challenge match the desktop's trusted public key. A new address works with the same signing identity. For a new signing key, the provider must update the desktop’s trusted public configuration. Changing the address alone cannot change that trust.
+
+The dashboard separates activation, software status and the access switch. **Running** means the demo recently reported that it was open. **Closed** means it reported a normal exit. A crash, sleep or network failure can prevent this last message. After 90 seconds without a fresh check-in, the last open state becomes **No signal**. **Connected** means an older client or service sent a check-in without reporting window status. Last user and last contact are historical. The dashboard refreshes every 15 seconds while visible.
+
 Access changes appear as pending until acknowledged. Replacing a device invalidates its credential. Deleting a license revokes its code and device on subsequent requests. Shop books stay on the desktop.
 
 ## Tests
