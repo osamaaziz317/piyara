@@ -10,7 +10,14 @@ from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from shop.licensing import CredentialRejected, LicenseClient, LicenseError, OFFLINE_SECONDS, read_license_config
+from shop.licensing import (
+    LEGACY_OFFLINE_SECONDS,
+    OFFLINE_SECONDS,
+    CredentialRejected,
+    LicenseClient,
+    LicenseError,
+    read_license_config,
+)
 
 
 def encoded(value):
@@ -31,14 +38,14 @@ class DesktopLicenseTests(unittest.TestCase):
         self.locks = 0
         self.reply = self.decision()
 
-    def decision(self, version=1, enabled=True, *, installation=None, issued_at=None):
+    def decision(self, version=1, enabled=True, *, installation=None, issued_at=None, duration=OFFLINE_SECONDS):
         issued_at = self.now if issued_at is None else issued_at
         body = json.dumps({
             "installation_id": installation or self.installation,
             "enabled": enabled,
             "version": version,
             "issued_at": issued_at,
-            "expires_at": issued_at + OFFLINE_SECONDS if enabled else None,
+            "expires_at": issued_at + duration if enabled else None,
         }).encode("utf-8")
         return {"decision": encoded(body) + "." + encoded(self.key.sign(body))}
 
@@ -81,6 +88,7 @@ class DesktopLicenseTests(unittest.TestCase):
     def test_offline_allowance_expires_at_the_original_deadline_after_restart(self):
         first = self.client()
         deadline = first.activate("code")["expires_at"]
+        self.assertEqual(deadline - self.now, 7 * 24 * 60 * 60)
         self.advance(OFFLINE_SECONDS // 2)
         restarted = self.client()
         self.failure = LicenseError("Network unavailable")
@@ -98,6 +106,22 @@ class DesktopLicenseTests(unittest.TestCase):
         self.assertEqual(restarted.status(), {
             "state": "enabled", "expires_at": self.now + OFFLINE_SECONDS, "offline": False,
         })
+
+    def test_legacy_decision_keeps_its_deadline_after_restart(self):
+        self.reply = self.decision(duration=LEGACY_OFFLINE_SECONDS)
+        deadline = self.client().activate("code")["expires_at"]
+        self.assertEqual(deadline - self.now, 24 * 60 * 60)
+
+        self.advance(LEGACY_OFFLINE_SECONDS - 1)
+        restarted = self.client()
+        self.assertEqual(restarted.status(), {"state": "enabled", "expires_at": deadline, "offline": True})
+        self.advance(1)
+        self.assertEqual(restarted.status()["state"], "verification_required")
+
+    def test_signed_decision_with_unsupported_duration_is_rejected(self):
+        self.reply = self.decision(duration=OFFLINE_SECONDS + 1)
+        with self.assertRaises(LicenseError):
+            self.client().activate("code")
 
     def test_disabled_decision_survives_restart_and_replays(self):
         def on_lock():

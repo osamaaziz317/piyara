@@ -23,7 +23,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
-OFFLINE_SECONDS = 24 * 60 * 60
+OFFLINE_SECONDS = 7 * 24 * 60 * 60
+LEGACY_OFFLINE_SECONDS = 24 * 60 * 60
 POLL_SECONDS = 30
 REQUEST_TIMEOUT = 4
 MAX_RESPONSE = 8192
@@ -101,7 +102,7 @@ class Decision:
             if (claims["installation_id"] != installation_id or type(enabled) is not bool
                     or type(version) is not int or version < 1 or type(issued) is not int or issued < 0):
                 raise ValueError()
-            if enabled and (type(expires) is not int or expires != issued + OFFLINE_SECONDS):
+            if enabled and (type(expires) is not int or expires - issued not in (LEGACY_OFFLINE_SECONDS, OFFLINE_SECONDS)):
                 raise ValueError()
             if not enabled and expires is not None:
                 raise ValueError()

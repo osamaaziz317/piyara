@@ -2,7 +2,7 @@
 
 Use the setup package on Windows 11 x64. The operator approves the Windows admin prompt and opens the desktop shortcut as the shop's Windows user. FM Solutions asks for a new application owner password the first time. Staff accounts keep their roles and can receive new passwords in Users & permissions.
 
-The desktop needs an internet connection for its first license activation. The [developer portal](../developer_portal/README.md) provides an activation code for each client and grants up to 24 hours of offline access after each successful enabled check.
+The desktop needs an internet connection for its first license activation. The [developer portal](../developer_portal/README.md) provides an activation code for each client. An enabled check grants up to seven days of offline access when the portal issues a seven-day decision. Existing 24-hour decisions retain their signed expiry.
 
 ## Freeze the release snapshot
 
