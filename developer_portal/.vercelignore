@@ -1,0 +1,4 @@
+data/
+**/portal-state.txt*
+.env*
+.venv/

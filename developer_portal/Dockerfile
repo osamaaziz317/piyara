@@ -6,7 +6,8 @@ WORKDIR /app
 
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt \
-    && useradd --system --create-home portal
+    && useradd --system --create-home portal \
+    && install -d -m 700 -o portal /app/data
 
 COPY portal ./portal
 COPY templates ./templates

@@ -1,9 +1,9 @@
 """FastAPI browser dashboard and the two FM Solutions device endpoints."""
 
 import hmac
+import os
 import re
 import secrets
-from contextlib import contextmanager
 from datetime import UTC
 from pathlib import Path
 from typing import Annotated, Literal
@@ -16,10 +16,10 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, StringConstraints
-from psycopg import OperationalError
-from psycopg.errors import UniqueViolation
 
-from . import config, database, security, store
+from . import config, security, store
+from .blob import PrivateBlob
+from .storage import LocalFile, StorageError
 
 PORTAL_ROOT = Path(__file__).resolve().parents[1]
 TOKEN_PATTERN = r"^[A-Za-z0-9_-]{43,128}$"
@@ -87,23 +87,26 @@ def display_licenses(licenses):
     return rows
 
 
-def create_app(*, public_origin: str | None = None, database_url: str | None = None):
+def create_app(*, public_origin: str | None = None, state_path: str | Path | None = None,
+               blob_name: str | None = None):
     origin = configured_origin(public_origin)
-    key = security.signing_key(config.SIGNING_KEY)
+    key = security.signing_key(os.getenv("PORTAL_SIGNING_KEY", config.SIGNING_KEY))
     admin_username, password_hash = store.developer_credentials()
-    if database_url:
-        database.configure(database_url, admin_username, password_hash)
-    else:
-        store.configure_developer(admin_username, password_hash)
+    account = security.digest(admin_username + ":" + password_hash)
 
-    @contextmanager
-    def transaction():
-        if database_url:
-            with database.connect(database_url) as conn:
-                yield conn
-        else:
-            with store.locked():
-                yield store
+    if blob_name is None:
+        if os.getenv("VERCEL") == "1":
+            raise RuntimeError("Use the asgi.py entry point for private file storage on Vercel.")
+        path = state_path or os.getenv("PORTAL_STATE_FILE") or PORTAL_ROOT / "data" / "portal-state.txt"
+        local_file = LocalFile(path)
+        if local_file.path.is_relative_to((PORTAL_ROOT / "static").resolve()):
+            raise RuntimeError("The portal state file must be outside the public static folder.")
+
+    def transact(request, operation):
+        if blob_name is not None:
+            token = request.headers.get("x-vercel-oidc-token")
+            return PrivateBlob(blob_name, token).run(operation)
+        return local_file.run(operation)
 
     secure = origin.startswith("https://")
     cookie_prefix = "__Host-" if secure else ""
@@ -151,9 +154,9 @@ def create_app(*, public_origin: str | None = None, database_url: str | None = N
     async def invalid_request(_request, _error):
         return JSONResponse({"detail": "Invalid request."}, status_code=422)
 
-    @app.exception_handler(OperationalError)
-    async def database_unavailable(_request, _error):
-        return JSONResponse({"detail": "The portal database is temporarily unavailable."}, status_code=503)
+    @app.exception_handler(StorageError)
+    async def file_unavailable(_request, _error):
+        return JSONResponse({"detail": "Cannot access the portal data file. Please try again."}, status_code=503)
 
     def set_cookie(response, name, value, max_age=12 * 60 * 60):
         response.set_cookie(name, value, max_age=max_age, secure=secure, httponly=True, samesite="strict")
@@ -190,20 +193,20 @@ def create_app(*, public_origin: str | None = None, database_url: str | None = N
                 raise ExpiredLoginForm(reason)
             raise HTTPException(403, "The form expired. Reload the page and try again.")
 
-    def signed_in_developer(request, db):
+    def signed_in_developer(request, state):
         token = request.cookies.get(session_cookie, "")
         if re.fullmatch(TOKEN_PATTERN, token):
-            username = db.session_developer(token)
+            username = state.session_developer(token, account)
             if username == admin_username:
                 return username
         raise HTTPException(303, headers={"Location": "/login"})
 
     CheckForm = Annotated[None, Depends(csrf_check)]
 
-    def activation_redirect(request, db, code):
-        # The short-lived cookie carries the code across workers. The database
+    def activation_redirect(request, state, code):
+        # The short-lived cookie carries the code across workers. The state file
         # holds only hashes and allows this session to collect the notice once.
-        notice_id = db.save_activation_notice(request.cookies[session_cookie], code)
+        notice_id = state.save_activation_notice(request.cookies[session_cookie], code)
         response = RedirectResponse(f"/?notice={notice_id}", status_code=303)
         set_cookie(response, notice_prefix + notice_id, code, max_age=120)
         return response
@@ -220,13 +223,10 @@ def create_app(*, public_origin: str | None = None, database_url: str | None = N
         form: CheckForm,
     ):
         username = username.strip().lower()
-        token = None
-        with transaction() as db:
-            saved_hash = db.developer_hash(username) if username == admin_username else None
-            if security.check_password(password, saved_hash):
-                token = db.create_session(username, saved_hash)
-        if not token:
+        saved_hash = password_hash if username == admin_username else None
+        if not security.check_password(password, saved_hash):
             return page(request, "login.html", {"username": username, "error": "Username or password is incorrect."}, 401)
+        token = transact(request, lambda state: state.create_session(username, account))
         response = RedirectResponse("/", status_code=303)
         set_cookie(response, session_cookie, token)
         set_cookie(response, csrf_cookie, secrets.token_urlsafe(32))
@@ -234,9 +234,11 @@ def create_app(*, public_origin: str | None = None, database_url: str | None = N
 
     @app.post("/logout")
     def logout(request: Request, form: CheckForm):
-        with transaction() as db:
-            signed_in_developer(request, db)
-            db.delete_session(request.cookies[session_cookie])
+        def sign_out(state):
+            signed_in_developer(request, state)
+            state.delete_session(request.cookies[session_cookie])
+
+        transact(request, sign_out)
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie(session_cookie, secure=secure, httponly=True, samesite="strict")
         set_cookie(response, csrf_cookie, secrets.token_urlsafe(32))
@@ -244,17 +246,17 @@ def create_app(*, public_origin: str | None = None, database_url: str | None = N
 
     @app.get("/")
     def dashboard_page(request: Request, notice: str | None = None):
-        notice_cookie = None
-        with transaction() as db:
-            context = {"developer_username": signed_in_developer(request, db)}
-            context["rows"] = display_licenses(db.license_rows())
+        def render(state):
+            notice_cookie = None
+            context = {"developer_username": signed_in_developer(request, state)}
+            context["rows"] = display_licenses(state.license_rows())
             if notice == "empty-label":
                 context["error"] = "Enter a client name."
             elif notice and re.fullmatch(r"[A-Za-z0-9_-]{22}", notice):
                 notice_cookie = notice_prefix + notice
                 code = request.cookies.get(notice_cookie, "")
                 if re.fullmatch(r"[A-Za-z0-9_-]{32}", code):
-                    label = db.take_activation_notice(request.cookies[session_cookie], notice, code)
+                    label = state.take_activation_notice(request.cookies[session_cookie], notice, code)
                     if label:
                         context.update(activation_code=code, code_label=label)
                 if "activation_code" not in context:
@@ -262,7 +264,9 @@ def create_app(*, public_origin: str | None = None, database_url: str | None = N
                         "The one-time code is no longer visible. If the client is awaiting activation, "
                         "use Replace activation code in the Access column to issue a new one."
                     )
-            response = page(request, "dashboard.html", context)
+            return page(request, "dashboard.html", context), notice_cookie
+
+        response, notice_cookie = transact(request, render)
         if notice_cookie:
             response.delete_cookie(notice_cookie, secure=secure, httponly=True, samesite="strict")
         return response
@@ -270,59 +274,63 @@ def create_app(*, public_origin: str | None = None, database_url: str | None = N
     @app.post("/licenses")
     def add_license(request: Request, form: CheckForm, label: Annotated[str, Form(max_length=100)]):
         label = label.strip()
-        with transaction() as db:
-            developer = signed_in_developer(request, db)
+
+        def create(state):
+            developer = signed_in_developer(request, state)
             if not label:
                 return RedirectResponse("/?notice=empty-label", status_code=303)
-            code = db.create_license(label, developer)
-            return activation_redirect(request, db, code)
+            code = state.create_license(label, developer)
+            return activation_redirect(request, state, code)
+
+        return transact(request, create)
 
     @app.post("/licenses/{license_id}/delete")
     def delete_license(request: Request, license_id: UUID, form: CheckForm):
-        with transaction() as db:
-            db.delete_license(license_id, signed_in_developer(request, db))
+        transact(request, lambda state: state.delete_license(license_id, signed_in_developer(request, state)))
         return RedirectResponse("/", status_code=303)
 
     @app.post("/licenses/{license_id}/access")
     def update_access(
         request: Request, license_id: UUID, form: CheckForm, enabled: Annotated[Literal["true", "false"], Form()]
     ):
-        with transaction() as db:
-            developer = signed_in_developer(request, db)
-            if not db.set_access(license_id, enabled == "true", developer):
+        def change_access(state):
+            developer = signed_in_developer(request, state)
+            if not state.set_access(license_id, enabled == "true", developer):
                 raise HTTPException(404, "Client license not found.")
+
+        transact(request, change_access)
         return RedirectResponse("/", status_code=303)
 
     @app.post("/licenses/{license_id}/replace")
     def replace(request: Request, license_id: UUID, form: CheckForm):
-        with transaction() as db:
-            developer = signed_in_developer(request, db)
-            code = db.replace_device(license_id, developer)
+        def replace_code(state):
+            developer = signed_in_developer(request, state)
+            code = state.replace_device(license_id, developer)
             if code is None:
                 raise HTTPException(404, "Client license not found.")
-            return activation_redirect(request, db, code)
+            return activation_redirect(request, state, code)
+
+        return transact(request, replace_code)
 
     @app.post("/api/v1/activate")
-    def activate(body: Activation):
+    def activate(request: Request, body: Activation):
         try:
-            with transaction() as db:
-                state = db.activate(body.installation_id, body.code, body.device_token)
-        except (store.InstallationConflict, UniqueViolation):
+            state = transact(request, lambda data: data.activate(body.installation_id, body.code, body.device_token))
+        except store.InstallationConflict:
             raise HTTPException(409, "An installation is already registered with these details.") from None
         if state is None:
             raise HTTPException(403, "This activation code is invalid, expired, or already in use.")
         return {"decision": security.issue_decision(key, body.installation_id, state["enabled"], state["version"])}
 
     @app.post("/api/v1/heartbeat")
-    def heartbeat(body: Heartbeat, authorization: Annotated[str | None, Header()] = None):
+    def heartbeat(request: Request, body: Heartbeat, authorization: Annotated[str | None, Header()] = None):
         scheme, _, credential = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not re.fullmatch(TOKEN_PATTERN, credential):
             raise HTTPException(401, "Device authorization required.", headers={"WWW-Authenticate": "Bearer"})
-        with transaction() as db:
-            state = db.heartbeat(
-                body.installation_id, credential, body.username or None,
-                body.app_state, body.applied_version, body.applied_enabled,
-            )
+        state = transact(request, lambda data: data.heartbeat(
+            body.installation_id, credential, body.username or None,
+            body.app_state, body.applied_version, body.applied_enabled,
+        ))
         if state is None:
             raise HTTPException(401, "Device authorization required.", headers={"WWW-Authenticate": "Bearer"})
         return {"decision": security.issue_decision(key, body.installation_id, state["enabled"], state["version"])}

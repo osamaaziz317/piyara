@@ -1,4 +1,4 @@
-"""Exercise session and license handoff between hosted workers."""
+"""Exercise session and license handoff between workers sharing one text file."""
 
 import json
 import os
@@ -7,30 +7,23 @@ import secrets
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-import psycopg
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
 
-from portal import config, database, security
+from portal import config, security, storage, store
 from portal.app import create_app
 
-TEST_DSN = os.getenv("PORTAL_TEST_DATABASE_URL")
 ORIGIN = "https://portal.example.test"
 
 
-@unittest.skipUnless(TEST_DSN, "Set PORTAL_TEST_DATABASE_URL to a disposable PostgreSQL database.")
 class SharedPortal(unittest.TestCase):
     def setUp(self):
-        schema_name = "portal_test_" + uuid.uuid4().hex
-        self.schema = sql.Identifier(schema_name)
-        with psycopg.connect(TEST_DSN) as conn:
-            conn.execute(sql.SQL("CREATE SCHEMA {}").format(self.schema))
-        self.addCleanup(self.drop_schema)
-        self.dsn = make_conninfo(TEST_DSN, options="-csearch_path=" + schema_name)
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "portal.txt"
         self.password = secrets.token_urlsafe(24)
         self.signing_key = Ed25519PrivateKey.generate()
         self.enterContext(patch.multiple(
@@ -40,12 +33,11 @@ class SharedPortal(unittest.TestCase):
         self.first = self.worker()
         self.sign_in(self.first)
 
-    def drop_schema(self):
-        with psycopg.connect(TEST_DSN) as conn:
-            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(self.schema))
+    def state(self):
+        return json.loads(self.path.read_text(encoding="utf-8"))
 
     def worker(self):
-        app = create_app(public_origin=ORIGIN, database_url=self.dsn)
+        app = create_app(public_origin=ORIGIN, state_path=self.path)
         return self.enterContext(TestClient(app, base_url=ORIGIN, follow_redirects=False))
 
     def post(self, client, path, **fields):
@@ -141,17 +133,103 @@ class SharedPortal(unittest.TestCase):
         self.assert_enabled(fresh.post("/api/v1/activate", json={**device, "code": code}), device)
 
     def test_failed_notice_rolls_back_the_new_license(self):
-        with patch.object(database.PortalConnection, "save_activation_notice", side_effect=psycopg.OperationalError):
+        before = self.path.read_bytes()
+        with patch.object(store.PortalState, "save_activation_notice", side_effect=storage.StorageError()):
             response = self.post(self.first, "/licenses", label="Interrupted")
         self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.path.read_bytes(), before)
         self.assertNotIn("Interrupted", self.first.get("/").text)
-        with database.connect(self.dsn) as conn:
-            self.assertEqual(conn.execute("SELECT count(*) AS n FROM portal_access_audit").fetchone()["n"], 0)
+
+    def test_failed_file_replacement_preserves_the_last_good_save(self):
+        self.assertEqual(self.post(self.first, "/licenses", label="Saved client").status_code, 303)
+        before = self.path.read_bytes()
+        with patch("portal.storage.os.replace", side_effect=PermissionError("Write denied")):
+            response = self.post(self.first, "/licenses", label="Unsaved client")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.path.read_bytes(), before)
+        restarted = self.worker()
+        restarted.cookies.update(self.first.cookies)
+        dashboard = restarted.get("/")
+        self.assertIn("Saved client", dashboard.text)
+        self.assertNotIn("Unsaved client", dashboard.text)
+        self.assertEqual(self.post(restarted, "/licenses", label="Retry").status_code, 303)
+
+    def test_password_change_revokes_existing_sessions_but_preserves_licenses(self):
+        self.assertEqual(self.post(self.first, "/licenses", label="Existing client").status_code, 303)
+        new_password = secrets.token_urlsafe(24)
+        with patch.object(config, "ADMIN_PASSWORD_HASH", security.password_hash(new_password)):
+            restarted = self.worker()
+            restarted.cookies.update(self.first.cookies)
+            self.assertEqual(restarted.get("/").headers["location"], "/login")
+            restarted.get("/login")
+            old = self.post(restarted, "/login", username="developer", password=self.password)
+            self.assertEqual(old.status_code, 401)
+            new = self.post(restarted, "/login", username="developer", password=new_password)
+            self.assertEqual(new.status_code, 303)
+            self.assertIn("Existing client", restarted.get("/").text)
+
+    def test_corruption_is_reported_without_overwriting_the_file(self):
+        self.post(self.first, "/licenses", label="Original")
+        mismatched = self.state()
+        next(iter(mismatched["licenses"].values()))["id"] = str(uuid.uuid4())
+        for damaged in (b"", b'{"licenses":', b'{}', b"not UTF-8: \xff", json.dumps(mismatched).encode()):
+            with self.subTest(damaged=damaged):
+                self.path.write_bytes(damaged)
+                response = self.post(self.first, "/licenses", label="Must not be saved")
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(self.path.read_bytes(), damaged)
+
+    def test_only_hashes_of_credentials_are_saved(self):
+        created = self.post(self.first, "/licenses", label="Trial")
+        pending = self.path.read_text(encoding="utf-8")
+        page = self.first.get(created.headers["location"])
+        code = re.search(r'<code id="activation-code">([^<]+)</code>', page.text)[1]
+        device = {"code": code, "installation_id": str(uuid.uuid4()), "device_token": secrets.token_urlsafe(32)}
+        self.assert_enabled(self.first.post("/api/v1/activate", json=device), device)
+        saved = self.path.read_text(encoding="utf-8")
+        session = self.first.cookies["__Host-fm_portal_session"]
+        for credential in (self.password, session, code, device["device_token"]):
+            self.assertNotIn(credential, pending)
+            self.assertNotIn(credential, saved)
+        state = json.loads(saved)
+        self.assertIn(security.digest(session), state["sessions"])
+        license_row = next(iter(state["licenses"].values()))
+        self.assertEqual(license_row["activation_hash"], security.digest(code))
+        self.assertEqual(license_row["device_hash"], security.digest(device["device_token"]))
+
+    def test_read_only_dashboard_refresh_does_not_rewrite_the_file(self):
+        os.utime(self.path, (1_600_000_000, 1_600_000_000))
+        before = self.path.stat().st_mtime_ns
+        self.assertEqual(self.first.get("/").status_code, 200)
+        self.assertEqual(self.path.stat().st_mtime_ns, before)
+
+    def test_parallel_creates_preserve_each_license_and_its_notice(self):
+        labels = [f"دکان {index}" for index in range(6)]
+        workers = [self.worker() for _ in labels]
+        for worker in workers:
+            worker.cookies.update(self.first.cookies)
+
+        def create(worker, label):
+            return self.post(worker, "/licenses", label=label)
+
+        with ThreadPoolExecutor(max_workers=len(labels)) as pool:
+            responses = list(pool.map(create, workers, labels))
+        for worker, label, response in zip(workers, labels, responses):
+            self.assertEqual(response.status_code, 303)
+            page = worker.get(response.headers["location"])
+            self.assertIn(f"Activation code for {label}", page.text)
+            self.assertIn('id="activation-code"', page.text)
+        state = self.state()
+        self.assertCountEqual([row["label"] for row in state["licenses"].values()], labels)
+        self.assertCountEqual([event["license_id"] for event in state["access_audit"]], state["licenses"].keys())
 
     def test_shared_notice_expires_and_replacement_is_available(self):
         created = self.post(self.first, "/licenses", label="Expired notice")
-        with database.connect(self.dsn) as conn:
-            conn.execute("UPDATE portal_activation_notices SET expires_at = now() - interval '1 second'")
+        state = self.state()
+        session = state["sessions"][security.digest(self.first.cookies["__Host-fm_portal_session"])]
+        notice = next(iter(session["notices"].values()))
+        notice["expires_at"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        self.path.write_text(json.dumps(state), encoding="utf-8")
         page = self.first.get(created.headers["location"])
         self.assertNotIn('id="activation-code"', page.text)
         self.assertIn("Replace activation code", page.text)

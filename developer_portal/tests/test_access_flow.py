@@ -1,4 +1,4 @@
-"""Exercise dashboard and device access using Python variables."""
+"""Exercise dashboard and device access with a fresh portal file per test."""
 
 import json
 import re
@@ -6,30 +6,41 @@ import secrets
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
-from portal import config, store, security
+from portal import config, security
 from portal.app import create_app
 
 ORIGIN = "http://127.0.0.1:8000"
 ADMIN_HASH = security.password_hash("test-password-123")
 
 
-class LoginForm(unittest.TestCase):
+class PortalTest(unittest.TestCase):
     def setUp(self):
-        key = Ed25519PrivateKey.generate()
-        with patch.multiple(config, **{
-            "ADMIN_PASSWORD_HASH": ADMIN_HASH,
-            "PUBLIC_ORIGIN": ORIGIN,
-            "SIGNING_KEY": security.encode(key.private_bytes_raw()),
-        }):
-            app = create_app()
-        self.client = self.enterContext(TestClient(app, base_url=ORIGIN))
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "portal.txt"
+        self.key = Ed25519PrivateKey.generate()
+        self.password = "test-password-123"
+        self.enterContext(patch.multiple(
+            config, ADMIN_USERNAME="developer", ADMIN_PASSWORD_HASH=ADMIN_HASH,
+            PUBLIC_ORIGIN=ORIGIN, SIGNING_KEY=security.encode(self.key.private_bytes_raw()),
+        ))
+        self.client = self.worker()
 
+    def worker(self):
+        app = create_app(public_origin=ORIGIN, state_path=self.path)
+        return self.enterContext(TestClient(app, base_url=ORIGIN, follow_redirects=False))
+
+    def state(self):
+        return json.loads(self.path.read_text(encoding="utf-8"))
+
+
+class LoginForm(PortalTest):
     def test_login_form_retains_same_origin_on_submission(self):
         response = self.client.get("/login")
         self.assertEqual(response.headers["Referrer-Policy"], "same-origin")
@@ -41,7 +52,7 @@ class LoginForm(unittest.TestCase):
         self.assertNotIn("set-cookie", response.headers)
 
     def test_login_works_after_opening_localhost(self):
-        response = self.client.get("http://localhost:8000/login")
+        response = self.client.get("http://localhost:8000/login", follow_redirects=True)
         self.assertEqual(str(response.url), ORIGIN + "/login")
         response = self.client.post(ORIGIN + "/login", data={
             "csrf_token": self.client.cookies["fm_portal_csrf"],
@@ -67,22 +78,7 @@ class LoginForm(unittest.TestCase):
         self.assertNotIn("fm_portal_session", self.client.cookies)
 
 
-class AccessFlow(unittest.TestCase):
-    def setUp(self):
-        with store.locked():
-            for data in (store.DEVELOPERS, store.SESSIONS, store.LICENSES, store.ACCESS_AUDIT):
-                data.clear()
-        self.key = Ed25519PrivateKey.generate()
-        self.password = "test-password-123"
-        with patch.multiple(config, **{
-            "ADMIN_USERNAME": "developer",
-            "ADMIN_PASSWORD_HASH": ADMIN_HASH,
-            "PUBLIC_ORIGIN": ORIGIN,
-            "SIGNING_KEY": security.encode(self.key.private_bytes_raw()),
-        }):
-            app = create_app()
-        self.client = self.enterContext(TestClient(app, base_url=ORIGIN, follow_redirects=False))
-
+class AccessFlow(PortalTest):
     def form(self, path, **fields):
         return self.client.post(
             path, data={"csrf_token": self.client.cookies["fm_portal_csrf"], **fields},
@@ -95,9 +91,8 @@ class AccessFlow(unittest.TestCase):
         response = self.client.get(response.headers["location"])
         self.assertEqual(response.status_code, 200)
         code = re.search(r'<code id="activation-code">([A-Za-z0-9_-]+)</code>', response.text).group(1)
-        with store.locked():
-            record = next(r for r in store.LICENSES.values() if r["label"] == label)
-        return record["id"], {
+        license_id = next(key for key, row in self.state()["licenses"].items() if row["label"] == label)
+        return license_id, {
             "code": code, "installation_id": str(uuid.uuid4()), "device_token": secrets.token_urlsafe(32),
         }
 
@@ -125,24 +120,31 @@ class AccessFlow(unittest.TestCase):
         self.assertEqual(claims["expires_at"], expiry)
 
     def test_concurrent_activation_binds_only_one_device(self):
-        with store.locked():
-            code = store.create_license("Concurrent shop", "developer")
-        def activate(_):
-            with store.locked():
-                return store.activate(uuid.uuid4(), code, secrets.token_urlsafe(32))
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            results = list(pool.map(activate, range(8)))
-        self.assertEqual(sum(result is not None for result in results), 1)
+        self.client.get("/login")
+        self.form("/login", username="developer", password=self.password)
+        _, device = self.register("Concurrent shop")
+        workers = [self.worker() for _ in range(8)]
+
+        def activate(worker):
+            return worker.post("/api/v1/activate", json={
+                "code": device["code"], "installation_id": str(uuid.uuid4()), "device_token": secrets.token_urlsafe(32),
+            }).status_code
+
+        with ThreadPoolExecutor(max_workers=len(workers)) as pool:
+            self.assertCountEqual(pool.map(activate, workers), [200] + [403] * 7)
 
     def test_expired_codes_and_sessions_are_rejected(self):
-        with store.locked():
-            code = store.create_license("Expired shop", "developer")
-            row = next(iter(store.LICENSES.values()))
-            row["activation_expires_at"] = store.now() - timedelta(seconds=1)
-            self.assertIsNone(store.activate(uuid.uuid4(), code, secrets.token_urlsafe(32)))
-            token = store.create_session("developer", ADMIN_HASH)
-            store.SESSIONS[security.digest(token)]["expires_at"] = store.now() - timedelta(seconds=1)
-            self.assertIsNone(store.session_developer(token))
+        self.client.get("/login")
+        self.form("/login", username="developer", password=self.password)
+        license_id, device = self.register("Expired shop")
+        token = self.client.cookies["fm_portal_session"]
+        expired = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        state = self.state()
+        state["licenses"][license_id]["activation_expires_at"] = expired
+        state["sessions"][security.digest(token)]["expires_at"] = expired
+        self.path.write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(self.activate(device).status_code, 403)
+        self.assertEqual(self.client.get("/").headers["location"], "/login")
 
     def test_refresh_after_create_and_replace_keeps_one_license_and_the_issued_code(self):
         self.client.get("/login")
@@ -161,13 +163,13 @@ class AccessFlow(unittest.TestCase):
                     self.assertEqual(refreshed.status_code, 200)
                     self.assertNotIn(code, refreshed.text)
                     self.assertEqual(refreshed.text.count('class="client-label">New user</span>'), 1)
-                with store.locked():
-                    self.assertEqual(len(store.LICENSES), 1)
-                    record = next(iter(store.LICENSES.values()))
-                    self.assertEqual(record["activation_hash"], security.digest(code))
-                    self.assertEqual(sum(e["action"] == action for e in store.ACCESS_AUDIT), 1)
+                state = self.state()
+                self.assertEqual(len(state["licenses"]), 1)
+                license_id, record = next(iter(state["licenses"].items()))
+                self.assertEqual(record["activation_hash"], security.digest(code))
+                self.assertEqual(sum(e["action"] == action for e in state["access_audit"]), 1)
             if action == "created":
-                response = self.form(f"/licenses/{record['id']}/replace")
+                response = self.form(f"/licenses/{license_id}/replace")
 
     def test_duplicate_installation_is_rejected(self):
         self.client.get("/login")
@@ -206,10 +208,10 @@ class AccessFlow(unittest.TestCase):
         _, replacement = self.register("New license")
         replacement["installation_id"] = active["installation_id"]
         self.decision(self.activate(replacement), replacement, True, 1)
-        with store.locked():
-            for license_id in (unused_id, active_id):
-                events = [e for e in store.ACCESS_AUDIT if e["license_id"] == license_id]
-                self.assertEqual([event["action"] for event in events], ["created", "deleted"])
+        audit = self.state()["access_audit"]
+        for license_id in (unused_id, active_id):
+            events = [e for e in audit if e["license_id"] == license_id]
+            self.assertEqual([event["action"] for event in events], ["created", "deleted"])
 
     def test_toggle_applies_to_only_the_bound_installation(self):
         self.assertEqual(self.client.get("/").status_code, 303)
@@ -239,8 +241,7 @@ class AccessFlow(unittest.TestCase):
         self.assertEqual(self.form(f"/licenses/{first_id}/replace").status_code, 303)
         self.assertEqual(self.heartbeat(first).status_code, 401)
         self.assertEqual(self.activate(first).status_code, 403)
-        with store.locked():
-            events = [e for e in store.ACCESS_AUDIT if e["license_id"] == first_id]
+        events = [e for e in self.state()["access_audit"] if e["license_id"] == first_id]
         self.assertEqual(
             [(event["action"], event["version"]) for event in events],
             [("created", 1), ("disabled", 2), ("enabled", 3), ("replacement", 4)],

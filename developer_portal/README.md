@@ -1,85 +1,54 @@
 # FM Solutions developer portal
 
-The Vercel entry point shares licenses, sessions, device bindings, presence and access history through PostgreSQL. The local single-process preview uses in-memory storage. Developer credentials and signing keys come from `portal/config.py`.
+The portal keeps licenses, device bindings, sessions, presence and access history in a single UTF-8 JSON dictionary called `portal-state.txt`. No database service is required. The file contains client names and access records. Keep it private and out of Git. Activation codes, device credentials and session tokens are stored as hashes.
 
-## Run locally
+## Local use
 
-From the repository root, using the existing Python 3.12 virtual environment:
+Run these commands from the repository root on Windows with Python 3.12 or later.
 
-```bash
+```powershell
 cd developer_portal
-../.venv/bin/python -B -m portal
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -B -m portal
 ```
 
-Open http://127.0.0.1:8000 and sign in using the configured developer credentials. The password is stored as a hash in `config.py`.
+Open [the local sign-in page](http://127.0.0.1:8000/login). The first successful login creates `developer_portal/data/portal-state.txt` if it does not exist. Set `PORTAL_STATE_FILE` to change the path. Keep it outside the public static directory.
 
-For a fresh environment, install `requirements.txt` first. The `-B` option disables Python bytecode file creation.
+All workers on a single host must use the same persistent directory with working filesystem locks. The portal locks a sidecar file, reloads the current dictionary, and writes any changes to a temporary file before replacing the original. Read-only dashboard refreshes do not rewrite the file. Keep private backups. If a save fails or the file is unreadable, the portal returns HTTP 503. Stop the portal and restore a known good copy before restarting. Deleting the file starts a new installation and loses existing bindings.
 
-## Configuration
+For Docker, mount a writable persistent volume at `/app/data` for the `portal` user. The container listens on port 8000. The default desktop uses the public Vercel address. A local portal is a separate installation.
 
-Edit `portal/config.py` directly.
+## Developer login and signing keys
 
-- `PUBLIC_ORIGIN` is the browser-facing origin.
-- `HOST` and `PORT` control the address used by `python -m portal`.
-- `ADMIN_USERNAME` and `ADMIN_PASSWORD_HASH` configure developer login.
-- `SIGNING_KEY` is the private signing key.
-- `VERIFICATION_KEY` is its matching public key for desktop builds.
+The default settings in `portal/config.py` are for compatibility. Credentials previously committed to a public repository should be treated as compromised. Configure fresh values through private environment settings before using this for clients.
 
-To choose a new developer password:
-
-```bash
-python -B -m portal admin developer
-```
-
-Paste the printed Python assignments into `portal/config.py`. The command only prints values and does not write files or change the running server.
-
-To generate replacement signing keys:
-
-```bash
-python -B -m portal keygen
-```
-
-Paste both printed assignments into `config.py` and update desktop verification keys as well.
-
-## Cloud deployment
-
-Deploy this directory and install `requirements.txt`. Set `PUBLIC_ORIGIN` to the deployed HTTPS origin, `HOST` to `0.0.0.0`, and `PORT` to the port required by your host. Start with:
-
-```bash
-python -B -m portal
-```
-
-The Dockerfile serves port 8000 on all interfaces. It uses the same hardcoded credentials and public origin from `config.py`.
-
-The configuration contains the private signing key. Share the public verification key with desktop builds and keep access to the configuration restricted.
-
-The local preview and Docker command start a single process. Their runtime data lasts until the process stops.
+- `python -B -m portal admin developer` prompts for a password. Set `PORTAL_ADMIN_PASSWORD_HASH` to the resulting hash. Changing it invalidates existing sessions.
+- `python -B -m portal keygen` produces a signing and verification key pair. Set `PORTAL_SIGNING_KEY` to the private value. Update the matching public verification key in both desktop builds when rotating keys. Coordinate this with existing customers so their installations can verify access decisions.
+- Keep these values out of the source tree and the state file. The commands only print the generated values.
 
 ## Vercel deployment
 
-In the Vercel project settings, set **Root Directory** to `developer_portal` and use the **FastAPI** framework preset. Keep the default install and build settings. Vercel loads `asgi.py` and installs the dependencies in `requirements.txt`.
+1. Use `developer_portal` as the project root and the FastAPI preset. The hosted entry point is `asgi.py`.
+2. Connect a dedicated **private** [Vercel Blob store](https://vercel.com/docs/vercel-blob/private-storage) to the project. Enable it for Production. Use a separate store for Preview. The portal uses `BLOB_STORE_ID` with Vercel OIDC, or the integration's `BLOB_READ_WRITE_TOKEN`. A public store is unsuitable for client records.
+3. Redeploy after connecting storage. The Git build skips deployments with no Blob configuration. The hosted entry point always uses private storage. Vercel's temporary disk cannot share state between instances.
+4. Sign in at [the production portal](https://piyara-t9to.vercel.app/login) or use the deployment URL in the preview check. Test with a new trial client. Copy its code, reload the dashboard, sign in again and confirm the same license remains.
 
-Connect a dedicated PostgreSQL database to the project before deploying. Set the production environment variable `PORTAL_DATABASE_URL` to its connection string, or use the integration's `POSTGRES_URL` or `DATABASE_URL`. Use a separate test database for previews. The portal requires permission to create its tables and initializes them on startup. Keep the existing signing key so installed desktops can verify access decisions.
+The production object is `portal-state.txt`. Previews use `preview/portal-state.txt`. Vercel retrieves the latest file without CDN caching and writes with an ETag condition. Conflicting edits are retried using the newer file. A timed-out write may already have succeeded. Refresh the dashboard before repeating a change. This design suits a small client list. Each heartbeat reads and updates the file, which can increase Blob usage as the client count grows.
 
-The Git build skips deployments when all three database variables are empty. After connecting the database, trigger a new deployment. For preview sign-in, open the unique deployment URL shown in the GitHub check. The portal uses Vercel's `VERCEL_URL` for the preview form origin.
-
-Open `https://piyara-t9to.vercel.app/login` after deployment and sign in with the credentials from `portal/config.py`. If the deployment domain changes, update the HTTPS origin in `asgi.py`.
-
-When upgrading from the in-memory deployment, record existing client labels before switching. Those workers hold the only copies of the old license records. Recreate missing licenses and activate affected desktops after switching to PostgreSQL.
+The old in-memory portal, a local file, and the hosted file have independent data. Before switching, record any client labels still visible on the old portal. Missing records cannot be recovered from a worker that has stopped. Recreate those licenses and activate the affected desktops again.
 
 ## Pair a desktop
 
-Create a client license in the dashboard and give the client its activation code, valid for seven days. Configure the desktop with the portal origin and matching verification key as described in [the build instructions](../installer/README.md).
-
-Copy the code when it appears. For an unactivated license with a lost code, select **Replace activation code** and then **Generate replacement code**. This invalidates the previous code.
+Create a client license and copy its activation code when it appears. It is valid for seven days and is shown once. A manual reload hides the code and retains the license. If you lose an unused code, select **Replace activation code** and then **Generate replacement code**. This invalidates the previous code.
 
 Connected desktops check every 30 seconds. Each successful enabled check grants seven days of offline access. During an outage the desktop locks at the last signed expiry. A verified suspension locks it immediately.
 
-Access changes appear as pending until acknowledged. Replacing a device invalidates its credential. Deleting a license revokes its code and device on subsequent requests. Shop books stay in the desktop database.
+Access changes appear as pending until acknowledged. Replacing a device invalidates its credential. Deleting a license revokes its code and device on subsequent requests. Shop books stay on the desktop.
 
 ## Tests
 
-Set `PORTAL_TEST_DATABASE_URL` to a disposable PostgreSQL database to include the shared-worker tests. Each test uses a temporary schema.
+Run from `developer_portal` in the Python environment. Tests use temporary files, synthetic credentials and an offline HTTP simulation of Blob storage.
 
 ```bash
 python -m pip install -r requirements-test.txt
