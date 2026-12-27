@@ -156,7 +156,7 @@ class DesktopLicenseTests(unittest.TestCase):
             payload = {"op": "activateLicense", "code": "client-code"}
             self.assertEqual(server.request(payload, None)[1], 400)
             self.assertEqual(self.calls, [])
-            payload["portalUrl"] = "https://portal.example.test/login/"
+            payload["portalUrl"] = "https://Portal.Example.Test:443/login/"
             result, status, _ = server.request(payload, None)
             self.assertEqual(status, 200)
             self.assertEqual(result["value"]["state"], "enabled")

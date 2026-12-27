@@ -59,7 +59,10 @@ def portal_origin(value, allow_insecure_loopback):
             raise ValueError()
     except ValueError as error:
         raise LicenseError("The license portal address must be an HTTPS origin.") from error
-    return f"{url.scheme}://{url.netloc.lower()}"
+    authority = url.netloc.lower()
+    if url.scheme == "https" and url.port == 443:
+        authority = authority.rsplit(":", 1)[0]
+    return f"{url.scheme}://{authority}"
 
 
 def activation_origin(value, allow_insecure_loopback):
@@ -485,7 +488,7 @@ class LicenseClient:
             token = self._device_token if self._decision is not None else None
         self._wake.set()
         # Do not race an in-flight heartbeat or block shutdown on an unreachable portal.
-        if token and self._network_lock.acquire(timeout=0.25):
+        if token and self._network_lock.acquire(timeout=1.0):
             try:
                 with suppress(LicenseError):
                     self._request("/api/v1/heartbeat", {

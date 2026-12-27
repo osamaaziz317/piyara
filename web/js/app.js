@@ -81,7 +81,7 @@ const groups = [
 const rootDefaults = {accounting: 'accounting.ledger', reports: 'reports.financial', setup: 'setup.profile'};
 const categories = new Map(groups.map(group => [group.id, group]));
 const app = document.querySelector('#application');
-const version = '0.1.0';
+const version = '1.0.4';
 const desktop = window.fmDesktop || {};
 const expanded = new Set();
 const pkClock = new Intl.DateTimeFormat('en-PK', {
@@ -867,7 +867,7 @@ function showRestrictedAccess({state, portal_url: suggestedPortalUrl}) {
   const moving = state === 'verification_required' && Boolean(suggestedPortalUrl);
   const title = activating ? 'Activate FM Solutions' : state === 'disabled' ? 'Access suspended' : 'Verify your license';
   const instructions = activating
-    ? 'Confirm your provider’s portal URL and enter the activation code. The portal receives your username and app status.'
+    ? 'Check the portal URL or paste your provider’s login link, then enter the code. The portal receives your username and app status.'
     : state === 'disabled'
       ? 'Contact your software provider to restore access. FM Solutions checks for changes automatically.'
       : moving
