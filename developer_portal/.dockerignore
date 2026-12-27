@@ -1,7 +1,9 @@
 *
 !requirements.txt
+!container_config.py
 !portal/
 !portal/**
+portal/config.py
 !templates/
 !templates/**
 !static/

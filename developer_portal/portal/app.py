@@ -88,7 +88,7 @@ def display_licenses(licenses):
 
 
 def create_app(*, public_origin: str | None = None, state_path: str | Path | None = None,
-               blob_name: str | None = None):
+               blob_name: str | None = None, initial_login: Path | None = None):
     if public_origin is None:
         public_origin = os.getenv("PORTAL_PUBLIC_ORIGIN")
     origin = configured_origin(public_origin)
@@ -229,6 +229,9 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
         if not security.check_password(password, saved_hash):
             return page(request, "login.html", {"username": username, "error": "Username or password is incorrect."}, 401)
         token = transact(request, lambda state: state.create_session(username, account))
+        if initial_login is not None:
+            # The owner already has a copy. Retain just the password hash on the volume.
+            initial_login.unlink(missing_ok=True)
         response = RedirectResponse("/", status_code=303)
         set_cookie(response, session_cookie, token)
         set_cookie(response, csrf_cookie, secrets.token_urlsafe(32))

@@ -1,0 +1,24 @@
+# Only send the files needed by the portal image.
+/*
+!/.dockerignore
+!/Dockerfile
+!/container_config.py
+!/requirements.txt
+!/portal/
+/portal/*
+!/portal/__init__.py
+!/portal/app.py
+!/portal/blob.py
+!/portal/security.py
+!/portal/server.py
+!/portal/storage.py
+!/portal/store.py
+!/static/
+/static/*
+!/static/portal.css
+!/static/portal.js
+!/templates/
+/templates/*
+!/templates/base.html
+!/templates/dashboard.html
+!/templates/login.html

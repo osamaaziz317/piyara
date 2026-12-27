@@ -2,6 +2,27 @@
 
 The portal saves licenses, device bindings, sessions, presence and access history in the `PORTAL_STATE` Python dictionary in `portal_state.py`. No database service is required. The file contains client names and access records. Keep it private and out of Git. Activation codes, device credentials and session tokens are stored as hashes.
 
+## Railway deployment
+
+Use [the Railway portal](https://fm-portal-production.up.railway.app/login) for new licenses. This installation has a new developer password, its own signing key and a separate license list. Existing Vercel activations require a desktop configured for Railway and a new activation code. Changing the portal does not transfer shop books.
+
+The production service `fm-portal` uses the Dockerfile in this directory and a single replica. Mount the same [persistent volume](https://docs.railway.com/volumes) at `/app/data` across deployments. Set the following service variables.
+
+```text
+PORTAL_PUBLIC_ORIGIN=https://fm-portal-production.up.railway.app
+PORTAL_STATE_FILE=/app/data/portal_state.py
+PORT=8000
+RAILWAY_RUN_UID=0
+```
+
+The entry point uses root to set ownership of the mounted directory, then switches to the unprivileged `portal` account. It checks the mount path on Railway and creates the installation credentials on the volume at first boot. The image excludes the legacy `portal/config.py`.
+
+1. On a new volume, retrieve `/app/data/private/developer-login.txt` over authenticated Railway SSH. Save it securely before the first sign-in. The first successful login removes the server copy. The password remains valid.
+2. Use `/app/data/private/fm-license.json` for the desktop builds. This file contains the public HTTPS origin and public verification key. Keep `private/server.json` on the server. It holds the private signing key and password hash.
+3. Keep private volume backups that cover the dictionary and its matching credentials together. Deleting or replacing the volume can lose access to all existing clients. Check [Railway's trial and volume retention limits](https://docs.railway.com/pricing/free-plan) before the trial expires.
+
+This deployment uses the Railway CLI. Pushing to GitHub alone does not update it. From this directory, link the CLI to the correct project and production environment, check `railway status`, then run `railway up . --path-as-root --service fm-portal --environment production`. Keep the upload allowlist in `.railwayignore` current. After deploying, confirm an existing license survives a refresh and a new sign-in.
+
 ## Local use
 
 Run these commands from the repository root on Windows with Python 3.12 or later.
@@ -29,7 +50,7 @@ When upgrading, stop older workers before starting the new version. If `portal_s
 
 All workers on a single host must use the same persistent directory with working filesystem locks. The portal locks a sidecar file, reloads the current dictionary, and writes any changes to a temporary file before replacing the original. Read-only dashboard refreshes do not rewrite the file. Keep private backups. If a save fails or the file is unreadable, the portal returns HTTP 503. Stop the portal and restore a known good copy before restarting.
 
-On a server with a persistent disk, set `PORTAL_STATE_FILE` to the absolute path of `portal_state.py` on that disk and `PORTAL_PUBLIC_ORIGIN` to the browser-facing HTTPS origin. Start `uvicorn asgi:app` from `developer_portal`. For Docker, mount a writable persistent volume at `/app/data` for the `portal` user. The container listens on port 8000. The default desktop uses the public Vercel address. A local portal is a separate installation.
+On a server with a persistent disk, set `PORTAL_STATE_FILE` to the absolute path of `portal_state.py` on that disk and `PORTAL_PUBLIC_ORIGIN` to the browser-facing HTTPS origin. Start `uvicorn asgi:app` from `developer_portal`. For Docker outside Railway, mount a writable persistent volume at `/app/data` for the `portal` user and provide `PORTAL_PUBLIC_ORIGIN`, `PORTAL_ADMIN_PASSWORD_HASH` and `PORTAL_SIGNING_KEY`. The container listens on port 8000 by default. A local portal is a separate installation.
 
 ## Developer login and signing keys
 
@@ -39,12 +60,12 @@ The default settings in `portal/config.py` are for compatibility. Credentials pr
 - `python -B -m portal keygen` produces a signing and verification key pair. Set `PORTAL_SIGNING_KEY` to the private value. Update the matching public verification key in both desktop builds when rotating keys. Coordinate this with existing customers so their installations can verify access decisions.
 - Keep these values out of the source tree and the state file. The commands only print the generated values.
 
-## Vercel deployment
+## Legacy Vercel deployment
 
 1. Use `developer_portal` as the project root and the FastAPI preset. The hosted entry point is `asgi.py`.
 2. Connect a dedicated **private** [Vercel Blob store](https://vercel.com/docs/vercel-blob/private-storage) to the project. Enable it for Production. Use a separate store for Preview. The portal uses `BLOB_STORE_ID` with Vercel OIDC, or the integration's `BLOB_READ_WRITE_TOKEN`. A public store is unsuitable for client records.
 3. Redeploy after connecting storage. The Git build skips deployments with no Blob configuration. The hosted entry point always uses private storage. Vercel's temporary disk cannot share state between instances.
-4. Sign in at [the production portal](https://piyara-t9to.vercel.app/login) or use the deployment URL in the preview check. Test with a new trial client. Copy its code, reload the dashboard, sign in again and confirm the same license remains.
+4. Sign in at [the legacy Vercel portal](https://piyara-t9to.vercel.app/login) or use the deployment URL in the preview check. Test with a new trial client. Copy its code, reload the dashboard, sign in again and confirm the same license remains.
 
 The production object is `portal_state.py`. Previews use `preview/portal_state.py`. The same migration rules apply to the old `portal-state.txt` object in each location. Vercel retrieves the latest file without CDN caching and writes with an ETag condition. Conflicting edits are retried using the newer file. A timed-out write may already have succeeded. Refresh the dashboard before repeating a change. This design suits a small client list. Each heartbeat reads and updates the file, which can increase Blob usage as the client count grows.
 

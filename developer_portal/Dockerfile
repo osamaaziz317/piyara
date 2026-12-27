@@ -10,9 +10,10 @@ RUN python -m pip install --no-cache-dir -r requirements.txt \
     && install -d -m 700 -o portal /app/data
 
 COPY portal ./portal
+COPY container_config.py ./portal/config.py
 COPY templates ./templates
 COPY static ./static
 
 USER portal
 EXPOSE 8000
-CMD ["python", "-m", "uvicorn", "portal.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+CMD ["python", "-m", "portal.server"]
