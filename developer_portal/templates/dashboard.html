@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Client licenses · FM Solutions Developer Portal{% endblock %}
-{% block head %}<script src="/static/portal.js" defer></script>{% endblock %}
+{% block head %}<script src="/static/portal.js?v=2" defer></script>{% endblock %}
 {% block account %}
 <div class="account">
   <span>{{ developer_username }}</span>
@@ -12,7 +12,50 @@
 {% endblock %}
 {% block content %}
 <main class="frame dashboard">
-  <h1>Client licenses</h1>
+  <div class="dashboard-heading">
+    <h1>Client licenses</h1>
+    <div class="backup-actions">
+      <form action="/backups/download" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="secondary backup-button" type="submit" title="Download all clients as a private JSON file">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>
+          </svg>
+          Download backup
+        </button>
+      </form>
+      <button class="secondary backup-button" type="button" id="open-restore" aria-haspopup="dialog" aria-controls="restore-backup">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 15V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>
+        </svg>
+        Restore
+      </button>
+    </div>
+  </div>
+  <div class="notice" role="status" id="backup-result" hidden>
+    <p></p>
+    <p id="desktop-migration" hidden>This backup came from another portal. Update the desktops with
+      <a href="/backups/desktop-config" download>this portal’s fm-license.json</a>.
+      For a linked desktop, use <strong>Replace device</strong> to issue a fresh activation code.
+    </p>
+  </div>
+  <dialog class="backup-dialog" id="restore-backup" aria-labelledby="restore-title">
+    <form class="backup-form" method="post" action="/backups/restore" enctype="multipart/form-data" autocomplete="off">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <h2 id="restore-title">Restore client licenses</h2>
+      <p>Choose a trusted FM Solutions backup. Only missing license IDs will be added. Existing clients and deleted licenses stay unchanged.</p>
+      <div class="field">
+        <label for="backup-file">Backup file (.json, up to 5 MB)</label>
+        <input id="backup-file" name="file" type="file" accept=".json,application/json" required>
+      </div>
+      <p class="backup-preview" role="status" hidden></p>
+      <p class="notice error" role="alert" hidden></p>
+      <div class="backup-footer">
+        <button class="secondary" type="button" data-cancel>Cancel</button>
+        <button class="primary" type="submit">Restore clients</button>
+      </div>
+    </form>
+  </dialog>
   {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
   {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
   {% if activation_code %}

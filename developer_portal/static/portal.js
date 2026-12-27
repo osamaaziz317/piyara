@@ -58,3 +58,82 @@ if (copyButton && navigator.clipboard) {
     }
   });
 }
+
+const restoreDialog = document.querySelector('#restore-backup');
+const restoreForm = restoreDialog.querySelector('form');
+const restoreInput = restoreForm.elements.file;
+const restoreSubmit = restoreForm.querySelector('[type=submit]');
+const restoreCancel = restoreForm.querySelector('[data-cancel]');
+const restoreError = restoreForm.querySelector('[role=alert]');
+const restorePreview = restoreForm.querySelector('.backup-preview');
+const backupResult = document.querySelector('#backup-result');
+
+document.querySelector('#open-restore').addEventListener('click', () => {
+  restoreForm.reset();
+  restorePreview.hidden = true;
+  restoreError.hidden = true;
+  restoreSubmit.disabled = true;
+  restoreDialog.showModal();
+});
+restoreCancel.addEventListener('click', () => restoreDialog.close());
+restoreDialog.addEventListener('cancel', event => {
+  if (restoreCancel.disabled) event.preventDefault();
+});
+
+restoreInput.addEventListener('change', async () => {
+  const file = restoreInput.files[0];
+  restoreSubmit.disabled = true;
+  restorePreview.hidden = true;
+  restoreError.hidden = true;
+  if (!file) return;
+  try {
+    if (file.size > 5 * 1024 * 1024) throw new Error();
+    const {backup} = JSON.parse(await file.text());
+    if (file !== restoreInput.files[0]) return;
+    if (backup.format !== 'fm-client-licenses-v1' || !Array.isArray(backup.licenses)) throw new Error();
+    const date = new Date(backup.created_at).toLocaleString();
+    const count = backup.licenses.length;
+    restorePreview.textContent = `${count} ${count === 1 ? 'license' : 'licenses'} · ${date} · ${backup.portal_url}`;
+    restorePreview.hidden = false;
+    restoreSubmit.disabled = false;
+  } catch {
+    if (file !== restoreInput.files[0]) return;
+    restoreError.textContent = 'Choose an FM Solutions JSON backup of 5 MB or less.';
+    restoreError.hidden = false;
+  }
+});
+
+restoreForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (restoreSubmit.disabled) return;
+  const body = new FormData(restoreForm);
+  restoreError.hidden = true;
+  restoreSubmit.disabled = restoreCancel.disabled = restoreInput.disabled = true;
+  restoreSubmit.textContent = 'Restoring…';
+  try {
+    const response = await fetch(restoreForm.action, {method: 'POST', body});
+    if (response.redirected) {
+      window.location.assign('/login');
+      return;
+    }
+    const result = await response.json();
+    if (!response.ok) {
+      restoreError.textContent = result.detail || 'The backup could not be restored.';
+      restoreError.hidden = false;
+      return;
+    }
+    restoreDialog.close();
+    restoreForm.reset();
+    backupResult.querySelector('p').textContent =
+      `Restore complete. ${result.added} added, ${result.skipped} skipped. Existing licenses are unchanged.`;
+    document.querySelector('#desktop-migration').hidden = !result.different_portal;
+    backupResult.hidden = false;
+    await refreshLicenses(true);
+  } catch {
+    restoreError.textContent = 'Could not confirm the restore. Refresh the client list before retrying.';
+    restoreError.hidden = false;
+  } finally {
+    restoreSubmit.disabled = restoreCancel.disabled = restoreInput.disabled = false;
+    restoreSubmit.textContent = 'Restore clients';
+  }
+});

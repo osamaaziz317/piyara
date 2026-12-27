@@ -10,14 +10,14 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Form, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Form, Header, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, StringConstraints
 
-from . import config, security, store
+from . import backup, config, security, store
 from .storage import STATE_FILENAME, LocalFile, StorageError
 
 PORTAL_ROOT = Path(__file__).resolve().parents[1]
@@ -67,7 +67,7 @@ def display_licenses(licenses):
         seen = license["last_seen"]
         has_device = license["has_device"]
         enabled = license["enabled"]
-        state = states.get(license["app_state"], "Waiting for first check" if has_device else "Awaiting activation")
+        state = states.get(license["app_state"], "Waiting for first check") if has_device else None
         pending = has_device and (
             license["applied_version"] != license["version"] or license["applied_enabled"] != enabled
         )
@@ -95,6 +95,7 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
     if not signing_key:
         raise RuntimeError("Set PORTAL_SIGNING_KEY or start a new local portal with python -m portal.")
     key = security.signing_key(signing_key)
+    public_key = security.encode(key.public_key().public_bytes_raw())
     admin_username, password_hash = store.developer_credentials()
     account = security.digest(admin_username + ":" + password_hash)
 
@@ -131,7 +132,14 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
             if request.url.query:
                 target += "?" + request.url.query
             return RedirectResponse(target, status_code=307, headers={"Cache-Control": "no-store"})
-        response = await call_next(request)
+        if request.method == "POST" and request.url.path.rstrip("/") == "/backups/restore" and (
+            not re.fullmatch(r"[0-9]{1,10}", request.headers.get("content-length", ""))
+            or int(request.headers["content-length"]) > backup.MAX_BYTES + 16 * 1024
+        ):
+            # Reject oversized multipart bodies before the upload parser spools them.
+            response = JSONResponse({"detail": "Choose a backup file of 5 MB or less."}, status_code=413)
+        else:
+            response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         # Form POSTs need a same-origin Origin header for the CSRF check.
         response.headers["Referrer-Policy"] = "same-origin"
@@ -152,6 +160,10 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
     @app.exception_handler(StorageError)
     async def file_unavailable(_request, _error):
         return JSONResponse({"detail": "Cannot access the portal data file. Please try again."}, status_code=503)
+
+    @app.exception_handler(backup.BackupError)
+    async def invalid_backup(_request, error):
+        return JSONResponse({"detail": str(error)}, status_code=400)
 
     def set_cookie(response, name, value, max_age=12 * 60 * 60):
         response.set_cookie(name, value, max_age=max_age, secure=secure, httponly=True, samesite="strict")
@@ -197,6 +209,40 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
         raise HTTPException(303, headers={"Location": "/login"})
 
     CheckForm = Annotated[None, Depends(csrf_check)]
+
+    @app.post("/backups/download")
+    def download_backup(request: Request, form: CheckForm):
+        def snapshot(state):
+            signed_in_developer(request, state)
+            return backup.ClientBackup.capture(state, origin, public_key)
+
+        data = local_file.run(snapshot)
+        filename = data.created_at.strftime("FM-clients-%Y-%m-%d-%H%M%S-UTC.json")
+        return Response(data.export(key), media_type="application/json", headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        })
+
+    @app.post("/backups/restore")
+    def restore_backup(request: Request, form: CheckForm, file: UploadFile):
+        local_file.run(lambda state: signed_in_developer(request, state))
+        data = backup.ClientBackup.load(file.file.read(backup.MAX_BYTES + 1))
+
+        def restore(state):
+            signed_in_developer(request, state)
+            return data.restore_into(state)
+
+        added, skipped = local_file.run(restore)
+        return {
+            "added": added, "skipped": skipped,
+            "different_portal": data.portal_url != origin or data.public_key != public_key,
+        }
+
+    @app.get("/backups/desktop-config")
+    def desktop_config(request: Request):
+        local_file.run(lambda state: signed_in_developer(request, state))
+        return JSONResponse({"portal_url": origin, "public_key": public_key}, headers={
+            "Content-Disposition": 'attachment; filename="fm-license.json"',
+        })
 
     def activation_redirect(request, state, code):
         # The short-lived cookie carries the code across workers. The state file

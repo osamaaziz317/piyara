@@ -2,6 +2,17 @@
 
 The portal saves licenses, device bindings, sessions, presence and access history in the `PORTAL_STATE` Python dictionary in `portal_state.py`. The file contains client names and access records. Keep it private and out of Git. Activation codes, device credentials and session tokens are stored as hashes.
 
+## Back up and move clients
+
+1. Sign in and click **Download backup** next to **Client licenses**. Save the dated `FM-clients-…-UTC.json` file somewhere private outside the hosting account. It is readable without a password. Keep it out of Git and avoid sharing it with clients.
+2. Before switching hosts, download a fresh copy after the final license changes. Set up another instance of this portal on persistent storage and sign in with its own developer login.
+3. Click **Restore**, choose your original JSON file and check the source address, date and license count. Click **Restore clients**. The dashboard reports how many licenses were added or skipped. Refresh and check the list before switching desktops.
+4. If the portal URL or verification key changed, use the **fm-license.json** link in the restore message to get the new public desktop settings. Update the desktop configuration or installer, then use **Replace device** for previously activated clients and provide the new codes. Test one desktop before switching the rest. An import does not redirect existing installations.
+
+The backup includes all current licenses, including disabled ones, device associations, activation and device credential hashes, last check-in information and the matching access history. It excludes deleted clients, developer passwords, browser sessions, raw codes, private keys and shop books. Save the underlying volume separately if you need to recover the same signing identity.
+
+Restore adds missing license IDs in one file update. IDs that already exist, including deleted IDs, are skipped. A conflicting device or activation credential stops the entire import. For a complete migration use a fresh destination and the latest backup. Both download and restore have a 5 MiB file limit. The portal checks the signature using the public key inside the file. Only import backups from a trusted source because this check alone cannot establish who supplied a file.
+
 ## Railway deployment
 
 Use [the Railway portal](https://fm-portal-production.up.railway.app/login) for client licenses. Pair each desktop with this installation's public configuration and an activation code issued here. Shop books stay on the desktop.
