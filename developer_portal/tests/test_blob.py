@@ -1,6 +1,5 @@
 """Exercise the Vercel entry point with a private HTTP file, entirely offline."""
 
-import json
 import os
 import runpy
 import secrets
@@ -14,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from portal import config, security
 from portal.blob import PrivateBlob
-from portal.storage import StorageError
+from portal.storage import StorageError, encode_state, read_state
 from portal.store import PortalState
 
 
@@ -27,6 +26,7 @@ class BlobTests(unittest.TestCase):
         self.enterContext(patch("portal.blob.time.sleep"))
         self.requests = []
         self.data = None
+        self.legacy = None
         self.revision = 0
         self.on_request = self.respond
         transport = httpx.MockTransport(self.dispatch)
@@ -41,6 +41,10 @@ class BlobTests(unittest.TestCase):
         if request.method == "GET":
             self.assertEqual(request.url.host, "testid.private.blob.vercel-storage.com")
             self.assertEqual(request.url.params["cache"], "0")
+            if request.url.path.endswith("/portal-state.txt"):
+                if self.legacy is None:
+                    return httpx.Response(404)
+                return httpx.Response(200, content=self.legacy, headers={"etag": '"original"'})
             if self.data is None:
                 return httpx.Response(404)
             return httpx.Response(200, content=self.data, headers={"etag": etag})
@@ -78,7 +82,7 @@ class BlobTests(unittest.TestCase):
             })
             self.assertEqual(login.status_code, 303)
             self.assertEqual(self.requests[-1].headers["authorization"], "Bearer first-request")
-            self.assertEqual(self.requests[-1].url.params["pathname"], "portal-state.txt")
+            self.assertEqual(self.requests[-1].url.params["pathname"], "portal_state.py")
             create = phone.post("/licenses", data={
                 "label": "Trial", "csrf_token": phone.cookies["__Host-fm_portal_csrf"],
             })
@@ -93,21 +97,21 @@ class BlobTests(unittest.TestCase):
             self.assertEqual(self.revision, 3)
 
     def test_conflict_replays_change_against_newest_file(self):
-        self.data = PortalState.empty().model_dump_json().encode()
+        self.data = encode_state(PortalState.empty().model_dump(mode="json"))
 
         def conflict(request):
             if request.method == "PUT" and self.revision == 0:
                 existing = PortalState.empty()
                 existing.create_license("Other worker", "developer")
-                self.data = existing.model_dump_json().encode()
+                self.data = encode_state(existing.model_dump(mode="json"))
                 self.revision += 1
                 return httpx.Response(412)
             return self.respond(request)
 
         self.on_request = conflict
-        file = PrivateBlob("portal-state.txt", "oidc")
+        file = PrivateBlob("portal_state.py", "oidc")
         code = file.run(lambda state: state.create_license("Mine", "developer"))
-        saved = json.loads(self.data)
+        saved = read_state(self.data).model_dump(mode="json")
         rows = {row["label"]: row for row in saved["licenses"].values()}
         self.assertEqual(set(rows), {"Other worker", "Mine"})
         self.assertEqual(rows["Mine"]["activation_hash"], security.digest(code))
@@ -118,21 +122,21 @@ class BlobTests(unittest.TestCase):
             if request.method == "PUT" and self.data is None:
                 existing = PortalState.empty()
                 existing.create_session("developer", "other")
-                self.data = existing.model_dump_json().encode()
+                self.data = encode_state(existing.model_dump(mode="json"))
                 return httpx.Response(400, json={"error": {"message": "Blob already exists"}})
             return self.respond(request)
 
         self.on_request = conflict
         os.environ["BLOB_READ_WRITE_TOKEN"] = "vercel_blob_rw_TestId_example"
-        PrivateBlob("portal-state.txt", None).run(lambda state: state.create_session("developer", "other"))
-        self.assertEqual(len(json.loads(self.data)["sessions"]), 2)
+        PrivateBlob("portal_state.py", None).run(lambda state: state.create_session("developer", "other"))
+        self.assertEqual(len(read_state(self.data).model_dump(mode="json")["sessions"]), 2)
 
     def test_failed_read_or_unknown_version_cannot_overwrite_file(self):
         for response in (httpx.Response(403), httpx.Response(500), httpx.Response(200, content=b"no etag"),
                          httpx.Response(200, content=b"invalid", headers={"etag": '"v1"'})):
             self.on_request = lambda request: response
             with self.assertRaises(StorageError):
-                PrivateBlob("portal-state.txt", "oidc").run(lambda state: state.create_session("dev", "account"))
+                PrivateBlob("portal_state.py", "oidc").run(lambda state: state.create_session("dev", "account"))
         self.assertEqual([req.method for req in self.requests], ["GET"] * 4)
 
     def test_ambiguous_write_is_not_replayed(self):
@@ -143,17 +147,29 @@ class BlobTests(unittest.TestCase):
 
         self.on_request = timeout
         with self.assertRaises(StorageError):
-            PrivateBlob("portal-state.txt", "oidc").run(lambda state: state.create_license("Trial", "dev"))
-        self.assertEqual([req.method for req in self.requests], ["GET", "PUT"])
+            PrivateBlob("portal_state.py", "oidc").run(lambda state: state.create_license("Trial", "dev"))
+        self.assertEqual([req.method for req in self.requests], ["GET", "GET", "PUT"])
 
     def test_missing_credentials_never_fall_back_to_local_disk(self):
         with self.assertRaises(StorageError):
-            PrivateBlob("portal-state.txt", None)
+            PrivateBlob("portal_state.py", None)
         self.assertFalse(self.requests)
+
+    def test_migrate_old_blob_without_replacing_the_original(self):
+        old = PortalState.empty()
+        old.create_license("Existing", "developer")
+        self.legacy = old.model_dump_json().encode()
+        file = PrivateBlob("preview/portal_state.py", "oidc")
+        file.run(lambda state: state.create_license("New", "developer"))
+        self.assertEqual(self.requests[1].url.path, "/preview/portal-state.txt")
+        self.assertEqual(self.requests[2].url.params["pathname"], "preview/portal_state.py")
+        self.assertTrue(self.data.startswith(b"PORTAL_STATE = {"))
+        self.assertEqual([row["label"] for row in file.run(lambda state: state.license_rows())], ["Existing", "New"])
+        self.assertEqual([r.method for r in self.requests], ["GET", "GET", "PUT", "GET"])
 
     def test_preview_uses_a_separate_path_and_origin(self):
         origin = "https://preview.example.test"
         os.environ.update(VERCEL_ENV="preview", VERCEL_URL="preview.example.test")
         with patch("portal.app.create_app") as create:
             runpy.run_module("asgi")
-        create.assert_called_once_with(public_origin=origin, blob_name="preview/portal-state.txt")
+        create.assert_called_once_with(public_origin=origin, blob_name="preview/portal_state.py")

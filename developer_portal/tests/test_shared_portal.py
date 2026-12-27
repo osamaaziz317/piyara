@@ -1,4 +1,4 @@
-"""Exercise session and license handoff between workers sharing one text file."""
+"""Exercise session and license handoff between workers sharing one Python dictionary."""
 
 import json
 import os
@@ -23,7 +23,7 @@ ORIGIN = "https://portal.example.test"
 
 class SharedPortal(unittest.TestCase):
     def setUp(self):
-        self.path = Path(self.enterContext(TemporaryDirectory())) / "portal.txt"
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "portal_state.py"
         self.password = secrets.token_urlsafe(24)
         self.signing_key = Ed25519PrivateKey.generate()
         self.enterContext(patch.multiple(
@@ -34,7 +34,7 @@ class SharedPortal(unittest.TestCase):
         self.sign_in(self.first)
 
     def state(self):
-        return json.loads(self.path.read_text(encoding="utf-8"))
+        return storage.read_state(self.path.read_bytes()).model_dump(mode="json")
 
     def worker(self):
         app = create_app(public_origin=ORIGIN, state_path=self.path)
@@ -172,7 +172,7 @@ class SharedPortal(unittest.TestCase):
         self.post(self.first, "/licenses", label="Original")
         mismatched = self.state()
         next(iter(mismatched["licenses"].values()))["id"] = str(uuid.uuid4())
-        for damaged in (b"", b'{"licenses":', b'{}', b"not UTF-8: \xff", json.dumps(mismatched).encode()):
+        for damaged in (b"", b'{"licenses":', b'{}', b"not UTF-8: \xff", storage.encode_state(mismatched)):
             with self.subTest(damaged=damaged):
                 self.path.write_bytes(damaged)
                 response = self.post(self.first, "/licenses", label="Must not be saved")
@@ -191,7 +191,7 @@ class SharedPortal(unittest.TestCase):
         for credential in (self.password, session, code, device["device_token"]):
             self.assertNotIn(credential, pending)
             self.assertNotIn(credential, saved)
-        state = json.loads(saved)
+        state = self.state()
         self.assertIn(security.digest(session), state["sessions"])
         license_row = next(iter(state["licenses"].values()))
         self.assertEqual(license_row["activation_hash"], security.digest(code))
@@ -229,7 +229,7 @@ class SharedPortal(unittest.TestCase):
         session = state["sessions"][security.digest(self.first.cookies["__Host-fm_portal_session"])]
         notice = next(iter(session["notices"].values()))
         notice["expires_at"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
-        self.path.write_text(json.dumps(state), encoding="utf-8")
+        self.path.write_bytes(storage.encode_state(state))
         page = self.first.get(created.headers["location"])
         self.assertNotIn('id="activation-code"', page.text)
         self.assertIn("Replace activation code", page.text)

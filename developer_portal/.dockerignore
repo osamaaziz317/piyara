@@ -7,3 +7,5 @@
 !static/
 !static/**
 **/__pycache__/
+**/portal_state.py*
+**/portal-state.txt*

@@ -1,4 +1,5 @@
 data/
 **/portal-state.txt*
+**/portal_state.py*
 .env*
 .venv/

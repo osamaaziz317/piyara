@@ -1,4 +1,4 @@
-"""Validated JSON dictionary for a single portal state file."""
+"""Validated licenses, sessions and audit records for one portal dictionary."""
 
 import os
 import re

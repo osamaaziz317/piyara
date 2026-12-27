@@ -1,13 +1,14 @@
-"""Store the same portal-state.txt in a connected private Vercel Blob store."""
+"""Keep the portal's Python dictionary in a connected private Vercel Blob store."""
 
 import os
 import random
 import re
 import time
+from pathlib import PurePosixPath
 
 import httpx
 
-from .storage import StorageError, apply_change
+from .storage import LEGACY_FILENAME, STATE_FILENAME, StorageError, apply_change
 
 
 class PrivateBlob:
@@ -26,9 +27,9 @@ class PrivateBlob:
         self.store_id = store_id
         self.token = token
 
-    def _read(self, client):
+    def _read(self, client, name):
         # Bypass the CDN, including for the first GET after a login or redirect.
-        url = f"https://{self.store_id.lower()}.private.blob.vercel-storage.com/{self.name}"
+        url = f"https://{self.store_id.lower()}.private.blob.vercel-storage.com/{name}"
         response = client.get(url, params={"cache": "0"})
         if response.status_code == 404:
             return None, None
@@ -78,8 +79,15 @@ class PrivateBlob:
                 timeout=6, follow_redirects=False,
             ) as client:
                 for attempt in range(5):
-                    content, etag = self._read(client)
-                    result, updated = apply_change(content, operation)
+                    content, etag = self._read(client, self.name)
+                    legacy = False
+                    if content is None and PurePosixPath(self.name).name == STATE_FILENAME:
+                        previous = PurePosixPath(self.name).with_name(LEGACY_FILENAME)
+                        # Only the new file's ETag can authorize a write. Racing first
+                        # migrations use create-if-absent and retry on a conflict.
+                        content, _ = self._read(client, str(previous))
+                        legacy = content is not None
+                    result, updated = apply_change(content, operation, legacy=legacy)
                     if updated is None or self._write(client, updated, etag):
                         return result
                     # Replay only on a confirmed conflicting write, never after a timeout.

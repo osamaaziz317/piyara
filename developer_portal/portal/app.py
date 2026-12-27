@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from . import config, security, store
 from .blob import PrivateBlob
-from .storage import LocalFile, StorageError
+from .storage import STATE_FILENAME, LocalFile, StorageError
 
 PORTAL_ROOT = Path(__file__).resolve().parents[1]
 TOKEN_PATTERN = r"^[A-Za-z0-9_-]{43,128}$"
@@ -89,6 +89,8 @@ def display_licenses(licenses):
 
 def create_app(*, public_origin: str | None = None, state_path: str | Path | None = None,
                blob_name: str | None = None):
+    if public_origin is None:
+        public_origin = os.getenv("PORTAL_PUBLIC_ORIGIN")
     origin = configured_origin(public_origin)
     key = security.signing_key(os.getenv("PORTAL_SIGNING_KEY", config.SIGNING_KEY))
     admin_username, password_hash = store.developer_credentials()
@@ -97,7 +99,7 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
     if blob_name is None:
         if os.getenv("VERCEL") == "1":
             raise RuntimeError("Use the asgi.py entry point for private file storage on Vercel.")
-        path = state_path or os.getenv("PORTAL_STATE_FILE") or PORTAL_ROOT / "data" / "portal-state.txt"
+        path = state_path or os.getenv("PORTAL_STATE_FILE") or PORTAL_ROOT / "data" / STATE_FILENAME
         local_file = LocalFile(path)
         if local_file.path.is_relative_to((PORTAL_ROOT / "static").resolve()):
             raise RuntimeError("The portal state file must be outside the public static folder.")

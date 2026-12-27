@@ -1,6 +1,6 @@
 # FM Solutions developer portal
 
-The portal keeps licenses, device bindings, sessions, presence and access history in a single UTF-8 JSON dictionary called `portal-state.txt`. No database service is required. The file contains client names and access records. Keep it private and out of Git. Activation codes, device credentials and session tokens are stored as hashes.
+The portal saves licenses, device bindings, sessions, presence and access history in the `PORTAL_STATE` Python dictionary in `portal_state.py`. No database service is required. The file contains client names and access records. Keep it private and out of Git. Activation codes, device credentials and session tokens are stored as hashes.
 
 ## Local use
 
@@ -13,11 +13,23 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -B -m portal
 ```
 
-Open [the local sign-in page](http://127.0.0.1:8000/login). The first successful login creates `developer_portal/data/portal-state.txt` if it does not exist. Set `PORTAL_STATE_FILE` to change the path. Keep it outside the public static directory.
+Open [the local sign-in page](http://127.0.0.1:8000/login). The first successful login creates `developer_portal/data/portal_state.py` if it does not exist. Set `PORTAL_STATE_FILE` to change the path. Use a private directory outside application code and the public static directory.
 
-All workers on a single host must use the same persistent directory with working filesystem locks. The portal locks a sidecar file, reloads the current dictionary, and writes any changes to a temporary file before replacing the original. Read-only dashboard refreshes do not rewrite the file. Keep private backups. If a save fails or the file is unreadable, the portal returns HTTP 503. Stop the portal and restore a known good copy before restarting. Deleting the file starts a new installation and loses existing bindings.
+The file contains a single assignment. The dictionary has four keys, `format_version`, `sessions`, `licenses` and `access_audit`. Each new license gets its own unique ID. The portal parses the literal on every transaction to see other workers' updates. It never executes the data file or caches an imported module. To read a fresh snapshot from a local script, use the storage helper from the `developer_portal` directory.
 
-For Docker, mount a writable persistent volume at `/app/data` for the `portal` user. The container listens on port 8000. The default desktop uses the public Vercel address. A local portal is a separate installation.
+```python
+from portal.storage import LocalFile, STATE_FILENAME
+from pathlib import Path
+
+records = LocalFile(Path("data") / STATE_FILENAME).run(lambda state: state.model_dump(mode="json"))
+licenses = records["licenses"]
+```
+
+When upgrading, stop older workers before starting the new version. If `portal_state.py` is absent, the first successful transaction copies the validated records from `portal-state.txt` in the same directory. The old file stays unchanged. A custom `.txt` setting similarly migrates to a sibling `.py` file. Once you verify the migration, archive the old file privately outside the live directory. If you remove the new file while the old one remains, the old snapshot will be read again.
+
+All workers on a single host must use the same persistent directory with working filesystem locks. The portal locks a sidecar file, reloads the current dictionary, and writes any changes to a temporary file before replacing the original. Read-only dashboard refreshes do not rewrite the file. Keep private backups. If a save fails or the file is unreadable, the portal returns HTTP 503. Stop the portal and restore a known good copy before restarting.
+
+On a server with a persistent disk, set `PORTAL_STATE_FILE` to the absolute path of `portal_state.py` on that disk and `PORTAL_PUBLIC_ORIGIN` to the browser-facing HTTPS origin. Start `uvicorn asgi:app` from `developer_portal`. For Docker, mount a writable persistent volume at `/app/data` for the `portal` user. The container listens on port 8000. The default desktop uses the public Vercel address. A local portal is a separate installation.
 
 ## Developer login and signing keys
 
@@ -34,7 +46,7 @@ The default settings in `portal/config.py` are for compatibility. Credentials pr
 3. Redeploy after connecting storage. The Git build skips deployments with no Blob configuration. The hosted entry point always uses private storage. Vercel's temporary disk cannot share state between instances.
 4. Sign in at [the production portal](https://piyara-t9to.vercel.app/login) or use the deployment URL in the preview check. Test with a new trial client. Copy its code, reload the dashboard, sign in again and confirm the same license remains.
 
-The production object is `portal-state.txt`. Previews use `preview/portal-state.txt`. Vercel retrieves the latest file without CDN caching and writes with an ETag condition. Conflicting edits are retried using the newer file. A timed-out write may already have succeeded. Refresh the dashboard before repeating a change. This design suits a small client list. Each heartbeat reads and updates the file, which can increase Blob usage as the client count grows.
+The production object is `portal_state.py`. Previews use `preview/portal_state.py`. The same migration rules apply to the old `portal-state.txt` object in each location. Vercel retrieves the latest file without CDN caching and writes with an ETag condition. Conflicting edits are retried using the newer file. A timed-out write may already have succeeded. Refresh the dashboard before repeating a change. This design suits a small client list. Each heartbeat reads and updates the file, which can increase Blob usage as the client count grows.
 
 The old in-memory portal, a local file, and the hosted file have independent data. Before switching, record any client labels still visible on the old portal. Missing records cannot be recovered from a worker that has stopped. Recreate those licenses and activate the affected desktops again.
 

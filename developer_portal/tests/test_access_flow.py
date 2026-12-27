@@ -14,7 +14,7 @@ from unittest.mock import patch
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
-from portal import config, security
+from portal import config, security, storage
 from portal.app import create_app
 
 ORIGIN = "http://127.0.0.1:8000"
@@ -23,7 +23,7 @@ ADMIN_HASH = security.password_hash("test-password-123")
 
 class PortalTest(unittest.TestCase):
     def setUp(self):
-        self.path = Path(self.enterContext(TemporaryDirectory())) / "portal.txt"
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "portal_state.py"
         self.key = Ed25519PrivateKey.generate()
         self.password = "test-password-123"
         self.enterContext(patch.multiple(
@@ -37,7 +37,7 @@ class PortalTest(unittest.TestCase):
         return self.enterContext(TestClient(app, base_url=ORIGIN, follow_redirects=False))
 
     def state(self):
-        return json.loads(self.path.read_text(encoding="utf-8"))
+        return storage.read_state(self.path.read_bytes()).model_dump(mode="json")
 
 
 class LoginForm(PortalTest):
@@ -142,7 +142,7 @@ class AccessFlow(PortalTest):
         state = self.state()
         state["licenses"][license_id]["activation_expires_at"] = expired
         state["sessions"][security.digest(token)]["expires_at"] = expired
-        self.path.write_text(json.dumps(state), encoding="utf-8")
+        self.path.write_bytes(storage.encode_state(state))
         self.assertEqual(self.activate(device).status_code, 403)
         self.assertEqual(self.client.get("/").headers["location"], "/login")
 
