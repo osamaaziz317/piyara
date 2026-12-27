@@ -1,10 +1,10 @@
 # FM Solutions developer portal
 
-The portal saves licenses, device bindings, sessions, presence and access history in the `PORTAL_STATE` Python dictionary in `portal_state.py`. No database service is required. The file contains client names and access records. Keep it private and out of Git. Activation codes, device credentials and session tokens are stored as hashes.
+The portal saves licenses, device bindings, sessions, presence and access history in the `PORTAL_STATE` Python dictionary in `portal_state.py`. The file contains client names and access records. Keep it private and out of Git. Activation codes, device credentials and session tokens are stored as hashes.
 
 ## Railway deployment
 
-Use [the Railway portal](https://fm-portal-production.up.railway.app/login) for new licenses. This installation has a new developer password, its own signing key and a separate license list. Existing Vercel activations require a desktop configured for Railway and a new activation code. Changing the portal does not transfer shop books.
+Use [the Railway portal](https://fm-portal-production.up.railway.app/login) for client licenses. Pair each desktop with this installation's public configuration and an activation code issued here. Shop books stay on the desktop.
 
 The production service `fm-portal` uses the Dockerfile in this directory and a single replica. Mount the same [persistent volume](https://docs.railway.com/volumes) at `/app/data` across deployments. Set the following service variables.
 
@@ -15,7 +15,7 @@ PORT=8000
 RAILWAY_RUN_UID=0
 ```
 
-The entry point uses root to set ownership of the mounted directory, then switches to the unprivileged `portal` account. It checks the mount path on Railway and creates the installation credentials on the volume at first boot. The image excludes the legacy `portal/config.py`.
+The entry point uses root to set ownership of the mounted directory, then switches to the unprivileged `portal` account. It checks the mount path on Railway and creates the installation credentials on the volume at first boot. The image uses `container_config.py` for runtime settings.
 
 1. On a new volume, retrieve `/app/data/private/developer-login.txt` over authenticated Railway SSH. Save it securely before the first sign-in. The first successful login removes the server copy. The password remains valid.
 2. Use `/app/data/private/fm-license.json` for the desktop builds. This file contains the public HTTPS origin and public verification key. Keep `private/server.json` on the server. It holds the private signing key and password hash.
@@ -34,7 +34,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -B -m portal
 ```
 
-Open [the local sign-in page](http://127.0.0.1:8000/login). The first successful login creates `developer_portal/data/portal_state.py` if it does not exist. Set `PORTAL_STATE_FILE` to change the path. Use a private directory outside application code and the public static directory.
+For a new local installation, save the login from `developer_portal/data/private/developer-login.txt` before opening [the local sign-in page](http://127.0.0.1:8000/login). The first successful login removes that file and creates `developer_portal/data/portal_state.py`. If records already exist, restore their matching private credentials or set the two environment variables below before starting. Keep all credentials and records outside the public static directory.
 
 The file contains a single assignment. The dictionary has four keys, `format_version`, `sessions`, `licenses` and `access_audit`. Each new license gets its own unique ID. The portal parses the literal on every transaction to see other workers' updates. It never executes the data file or caches an imported module. To read a fresh snapshot from a local script, use the storage helper from the `developer_portal` directory.
 
@@ -54,22 +54,11 @@ On a server with a persistent disk, set `PORTAL_STATE_FILE` to the absolute path
 
 ## Developer login and signing keys
 
-The default settings in `portal/config.py` are for compatibility. Credentials previously committed to a public repository should be treated as compromised. Configure fresh values through private environment settings before using this for clients.
+Railway keeps its own credentials on the mounted volume. For a separately managed installation, supply both private environment variables together. Never reuse credentials that have been published in a repository.
 
 - `python -B -m portal admin developer` prompts for a password. Set `PORTAL_ADMIN_PASSWORD_HASH` to the resulting hash. Changing it invalidates existing sessions.
 - `python -B -m portal keygen` produces a signing and verification key pair. Set `PORTAL_SIGNING_KEY` to the private value. Update the matching public verification key in both desktop builds when rotating keys. Coordinate this with existing customers so their installations can verify access decisions.
 - Keep these values out of the source tree and the state file. The commands only print the generated values.
-
-## Legacy Vercel deployment
-
-1. Use `developer_portal` as the project root and the FastAPI preset. The hosted entry point is `asgi.py`.
-2. Connect a dedicated **private** [Vercel Blob store](https://vercel.com/docs/vercel-blob/private-storage) to the project. Enable it for Production. Use a separate store for Preview. The portal uses `BLOB_STORE_ID` with Vercel OIDC, or the integration's `BLOB_READ_WRITE_TOKEN`. A public store is unsuitable for client records.
-3. Redeploy after connecting storage. The Git build skips deployments with no Blob configuration. The hosted entry point always uses private storage. Vercel's temporary disk cannot share state between instances.
-4. Sign in at [the legacy Vercel portal](https://piyara-t9to.vercel.app/login) or use the deployment URL in the preview check. Test with a new trial client. Copy its code, reload the dashboard, sign in again and confirm the same license remains.
-
-The production object is `portal_state.py`. Previews use `preview/portal_state.py`. The same migration rules apply to the old `portal-state.txt` object in each location. Vercel retrieves the latest file without CDN caching and writes with an ETag condition. Conflicting edits are retried using the newer file. A timed-out write may already have succeeded. Refresh the dashboard before repeating a change. This design suits a small client list. Each heartbeat reads and updates the file, which can increase Blob usage as the client count grows.
-
-The old in-memory portal, a local file, and the hosted file have independent data. Before switching, record any client labels still visible on the old portal. Missing records cannot be recovered from a worker that has stopped. Recreate those licenses and activate the affected desktops again.
 
 ## Pair a desktop
 
@@ -81,7 +70,7 @@ Access changes appear as pending until acknowledged. Replacing a device invalida
 
 ## Tests
 
-Run from `developer_portal` in the Python environment. Tests use temporary files, synthetic credentials and an offline HTTP simulation of Blob storage.
+Run from `developer_portal` in the Python environment. Tests use temporary files and synthetic credentials.
 
 ```bash
 python -m pip install -r requirements-test.txt

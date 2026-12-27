@@ -24,7 +24,7 @@ def developer_credentials():
     if not re.fullmatch(r"[a-z0-9._@-]{1,80}", username):
         raise RuntimeError("Set a valid config.ADMIN_USERNAME.")
     if not re.fullmatch(r"[0-9a-f]{32}\$[0-9a-f]{64}", hashed):
-        raise RuntimeError("Set config.ADMIN_PASSWORD_HASH using python -m portal admin developer.")
+        raise RuntimeError("Set PORTAL_ADMIN_PASSWORD_HASH using python -m portal admin developer.")
     return username, hashed
 
 

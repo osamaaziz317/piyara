@@ -1,4 +1,0 @@
-{
-  "$schema": "https://openapi.vercel.sh/vercel.json",
-  "ignoreCommand": "test -z \"${BLOB_STORE_ID:-${BLOB_READ_WRITE_TOKEN:-$VERCEL_BLOB_READ_WRITE_TOKEN}}\""
-}

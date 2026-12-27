@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
 from portal import config, security
+from portal.__main__ import local_app
 from portal.storage import LEGACY_FILENAME, STATE_FILENAME, LocalFile, StorageError, read_state
 from portal.store import PortalState
 
@@ -29,7 +30,7 @@ class StateFileTests(unittest.TestCase):
         origin = "https://portal.example.test"
         password = secrets.token_urlsafe(18)
         settings = {
-            "VERCEL": "", "VERCEL_ENV": "", "PORTAL_STATE_FILE": str(self.path),
+            "PORTAL_STATE_FILE": str(self.path),
             "PORTAL_PUBLIC_ORIGIN": origin, "PORTAL_ADMIN_PASSWORD_HASH": security.password_hash(password),
             "PORTAL_SIGNING_KEY": security.encode(Ed25519PrivateKey.generate().private_bytes_raw()),
         }
@@ -44,6 +45,34 @@ class StateFileTests(unittest.TestCase):
                 self.assertEqual(response.url.path, "/")
                 self.assertEqual(client.get("/data/portal_state.py").status_code, 404)
         self.assertEqual(len(read_state(self.path.read_bytes()).sessions), 1)
+
+    def test_unconfigured_asgi_cannot_use_shared_credentials(self):
+        with patch.dict(os.environ, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "PORTAL_SIGNING_KEY"):
+                runpy.run_module("asgi")
+
+    def test_local_launcher_keeps_its_own_login_and_key_across_restarts(self):
+        root = self.path.parent
+        login = root / "data" / "private" / "developer-login.txt"
+        desktop = login.with_name("fm-license.json")
+        for boot in range(2):
+            with patch.dict(os.environ, clear=True):
+                with patch("builtins.print"):
+                    worker = local_app(root / "data")
+                if boot == 0:
+                    password = login.read_text(encoding="utf-8").splitlines()[-1].split()[-1]
+                    original = desktop.read_bytes()
+                else:
+                    self.assertFalse(login.exists())
+                    self.assertEqual(desktop.read_bytes(), original)
+                with TestClient(worker, base_url=config.PUBLIC_ORIGIN) as client:
+                    client.get("/login")
+                    response = client.post("/login", headers={"Origin": config.PUBLIC_ORIGIN}, data={
+                        "username": "developer", "password": password,
+                        "csrf_token": client.cookies["fm_portal_csrf"],
+                    })
+                    self.assertEqual(response.url.path, "/")
+                self.assertFalse(login.exists())
 
     def test_records_are_literal_values_and_each_worker_reads_the_latest_file(self):
         second = LocalFile(self.path)

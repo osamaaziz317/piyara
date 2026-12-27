@@ -18,7 +18,6 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, StringConstraints
 
 from . import config, security, store
-from .blob import PrivateBlob
 from .storage import STATE_FILENAME, LocalFile, StorageError
 
 PORTAL_ROOT = Path(__file__).resolve().parents[1]
@@ -88,27 +87,21 @@ def display_licenses(licenses):
 
 
 def create_app(*, public_origin: str | None = None, state_path: str | Path | None = None,
-               blob_name: str | None = None, initial_login: Path | None = None):
+               initial_login: Path | None = None):
     if public_origin is None:
         public_origin = os.getenv("PORTAL_PUBLIC_ORIGIN")
     origin = configured_origin(public_origin)
-    key = security.signing_key(os.getenv("PORTAL_SIGNING_KEY", config.SIGNING_KEY))
+    signing_key = os.getenv("PORTAL_SIGNING_KEY", config.SIGNING_KEY)
+    if not signing_key:
+        raise RuntimeError("Set PORTAL_SIGNING_KEY or start a new local portal with python -m portal.")
+    key = security.signing_key(signing_key)
     admin_username, password_hash = store.developer_credentials()
     account = security.digest(admin_username + ":" + password_hash)
 
-    if blob_name is None:
-        if os.getenv("VERCEL") == "1":
-            raise RuntimeError("Use the asgi.py entry point for private file storage on Vercel.")
-        path = state_path or os.getenv("PORTAL_STATE_FILE") or PORTAL_ROOT / "data" / STATE_FILENAME
-        local_file = LocalFile(path)
-        if local_file.path.is_relative_to((PORTAL_ROOT / "static").resolve()):
-            raise RuntimeError("The portal state file must be outside the public static folder.")
-
-    def transact(request, operation):
-        if blob_name is not None:
-            token = request.headers.get("x-vercel-oidc-token")
-            return PrivateBlob(blob_name, token).run(operation)
-        return local_file.run(operation)
+    path = state_path or os.getenv("PORTAL_STATE_FILE") or PORTAL_ROOT / "data" / STATE_FILENAME
+    local_file = LocalFile(path)
+    if local_file.path.is_relative_to((PORTAL_ROOT / "static").resolve()):
+        raise RuntimeError("The portal state file must be outside the public static folder.")
 
     secure = origin.startswith("https://")
     cookie_prefix = "__Host-" if secure else ""
@@ -228,7 +221,7 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
         saved_hash = password_hash if username == admin_username else None
         if not security.check_password(password, saved_hash):
             return page(request, "login.html", {"username": username, "error": "Username or password is incorrect."}, 401)
-        token = transact(request, lambda state: state.create_session(username, account))
+        token = local_file.run(lambda state: state.create_session(username, account))
         if initial_login is not None:
             # The owner already has a copy. Retain just the password hash on the volume.
             initial_login.unlink(missing_ok=True)
@@ -243,7 +236,7 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
             signed_in_developer(request, state)
             state.delete_session(request.cookies[session_cookie])
 
-        transact(request, sign_out)
+        local_file.run(sign_out)
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie(session_cookie, secure=secure, httponly=True, samesite="strict")
         set_cookie(response, csrf_cookie, secrets.token_urlsafe(32))
@@ -271,7 +264,7 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
                     )
             return page(request, "dashboard.html", context), notice_cookie
 
-        response, notice_cookie = transact(request, render)
+        response, notice_cookie = local_file.run(render)
         if notice_cookie:
             response.delete_cookie(notice_cookie, secure=secure, httponly=True, samesite="strict")
         return response
@@ -287,11 +280,11 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
             code = state.create_license(label, developer)
             return activation_redirect(request, state, code)
 
-        return transact(request, create)
+        return local_file.run(create)
 
     @app.post("/licenses/{license_id}/delete")
     def delete_license(request: Request, license_id: UUID, form: CheckForm):
-        transact(request, lambda state: state.delete_license(license_id, signed_in_developer(request, state)))
+        local_file.run(lambda state: state.delete_license(license_id, signed_in_developer(request, state)))
         return RedirectResponse("/", status_code=303)
 
     @app.post("/licenses/{license_id}/access")
@@ -303,7 +296,7 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
             if not state.set_access(license_id, enabled == "true", developer):
                 raise HTTPException(404, "Client license not found.")
 
-        transact(request, change_access)
+        local_file.run(change_access)
         return RedirectResponse("/", status_code=303)
 
     @app.post("/licenses/{license_id}/replace")
@@ -315,12 +308,12 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
                 raise HTTPException(404, "Client license not found.")
             return activation_redirect(request, state, code)
 
-        return transact(request, replace_code)
+        return local_file.run(replace_code)
 
     @app.post("/api/v1/activate")
-    def activate(request: Request, body: Activation):
+    def activate(body: Activation):
         try:
-            state = transact(request, lambda data: data.activate(body.installation_id, body.code, body.device_token))
+            state = local_file.run(lambda data: data.activate(body.installation_id, body.code, body.device_token))
         except store.InstallationConflict:
             raise HTTPException(409, "An installation is already registered with these details.") from None
         if state is None:
@@ -328,11 +321,11 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
         return {"decision": security.issue_decision(key, body.installation_id, state["enabled"], state["version"])}
 
     @app.post("/api/v1/heartbeat")
-    def heartbeat(request: Request, body: Heartbeat, authorization: Annotated[str | None, Header()] = None):
+    def heartbeat(body: Heartbeat, authorization: Annotated[str | None, Header()] = None):
         scheme, _, credential = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not re.fullmatch(TOKEN_PATTERN, credential):
             raise HTTPException(401, "Device authorization required.", headers={"WWW-Authenticate": "Bearer"})
-        state = transact(request, lambda data: data.heartbeat(
+        state = local_file.run(lambda data: data.heartbeat(
             body.installation_id, credential, body.username or None,
             body.app_state, body.applied_version, body.applied_enabled,
         ))

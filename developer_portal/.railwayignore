@@ -8,7 +8,6 @@
 /portal/*
 !/portal/__init__.py
 !/portal/app.py
-!/portal/blob.py
 !/portal/security.py
 !/portal/server.py
 !/portal/storage.py
