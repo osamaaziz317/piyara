@@ -26,6 +26,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 OFFLINE_SECONDS = 7 * 24 * 60 * 60
 LEGACY_OFFLINE_SECONDS = 24 * 60 * 60
 POLL_SECONDS = 30
+WINDOW_TIMEOUT = 90
 REQUEST_TIMEOUT = 4
 MAX_RESPONSE = 8192
 URLSAFE = re.compile(r"[A-Za-z0-9_-]+")
@@ -47,17 +48,28 @@ def decode_urlsafe(value):
 
 def portal_origin(value, allow_insecure_loopback):
     try:
-        if not isinstance(value, str) or any(ord(char) <= 32 for char in value) or "\\" in value:
+        if (not isinstance(value, str) or len(value) > 2048 or not value.isascii()
+                or any(ord(char) <= 32 or ord(char) == 127 for char in value) or "\\" in value):
             raise ValueError()
         url = urlsplit(value)
         loopback = allow_insecure_loopback and url.scheme == "http" and url.hostname in ("127.0.0.1", "::1")
         if (url.scheme != "https" and not loopback or not url.hostname or url.username is not None
                 or url.path not in ("", "/") or url.query or url.fragment
-                or url.port == 0 or "?" in value or "#" in value):
+                or url.port == 0 or "?" in value or "#" in value or url.netloc.endswith(":")
+                or not re.fullmatch(r"[a-zA-Z0-9.:-]+", url.hostname)):
             raise ValueError()
     except ValueError as error:
         raise LicenseError("The license portal address must be an HTTPS origin.") from error
-    return value.rstrip("/")
+    authority = url.netloc.lower()
+    if url.scheme == "https" and url.port == 443:
+        authority = authority.rsplit(":", 1)[0]
+    return f"{url.scheme}://{authority}"
+
+
+def activation_origin(value, allow_insecure_loopback):
+    if isinstance(value, str):
+        value = value.strip().removesuffix("/").removesuffix("/login")
+    return portal_origin(value, allow_insecure_loopback)
 
 
 def verification_key(value):
@@ -148,12 +160,13 @@ def protect_windows(data, *, decrypt=False):
 
 class LicenseClient:
     def __init__(self, portal_url, public_key, installation_id, state_path, *, on_lock=None,
-                 allow_insecure_loopback=False, allow_portal_selection=False,
+                 allow_insecure_loopback=False, allow_portal_selection=False, background_service=False,
                  clock=time.time, monotonic=time.monotonic, transport=None):
         self.origin = (None if portal_url is None and allow_portal_selection
                        else portal_origin(portal_url, allow_insecure_loopback))
         self._allow_portal_selection = allow_portal_selection
         self._allow_insecure_loopback = allow_insecure_loopback
+        self._pending_activation = None
         self.key = verification_key(public_key)
         self.installation_id = str(UUID(str(installation_id)))
         self.state_path = Path(state_path)
@@ -172,6 +185,9 @@ class LicenseClient:
         self._decision = None
         self._device_token = None
         self._username = None
+        # The LAN service outlives the desktops and may serve multiple laptops.
+        self._windows = {} if background_service else None
+        self._last_window_closed = False
         self._online = False
         self._storage_error = False
         self._wipe_pending = on_lock is not None
@@ -214,10 +230,15 @@ class LicenseClient:
             decision = Decision.verify(encoded, self.key, self.installation_id) if encoded is not None else None
             if transfer and decision is None:
                 return
+            retry = state.get("pending_activation")
+            if retry is not None and (not isinstance(retry, list) or len(retry) != 2
+                                      or portal_origin(retry[0], self._allow_insecure_loopback) != retry[0]
+                                      or len(decode_urlsafe(retry[1])) != 32):
+                return
         except (OSError, ValueError, TypeError, KeyError):
             return
-        self.origin = saved_origin
-        self._binding[0] = saved_origin
+        self.origin = self._binding[0] = saved_origin
+        self._pending_activation = retry
         self._decision = decision
         self._device_token = token
         self._wipe_pending = pending and self.on_lock is not None
@@ -247,6 +268,7 @@ class LicenseClient:
             "time_floor": int(self._time_floor),
             "wipe_pending": self._wipe_pending,
             "can_transfer": self._can_transfer,
+            "pending_activation": self._pending_activation,
         }
         temporary = None
         try:
@@ -309,8 +331,10 @@ class LicenseClient:
             state = "verification_required"
         self._was_enabled = state == "enabled"
         status = {"state": state, "expires_at": expires, "offline": not self._online}
-        if state == "activation_required" and not self._allow_portal_selection:
-            status["portal_url"] = self.origin
+        can_move = (self._allow_portal_selection and state == "verification_required"
+                    and expires is not None and now >= expires)
+        if self.origin and (state == "activation_required" or can_move):
+            status["portal_url"] = self._pending_activation[0] if self._pending_activation else self.origin
         return status
 
     def status(self):
@@ -324,21 +348,57 @@ class LicenseClient:
 
     def set_username(self, username):
         with self._lock:
-            self._username = username
+            if self._username != username:
+                self._username = username
+                if self._windows is None:
+                    self._wake.set()
 
-    def _post(self, path, payload, token=None):
+    def _desktop_open(self):
+        if self._windows is None:
+            return True
+        cutoff = self._monotonic() - WINDOW_TIMEOUT
+        for window, seen in list(self._windows.items()):
+            if seen <= cutoff:
+                del self._windows[window]
+        if self._windows:
+            return True
+        self._username = None
+        # A lost connection does not prove that a desktop was closed.
+        return False if self._last_window_closed else None
+
+    def desktop_activity(self, window, closed):
+        if (self._windows is None or not isinstance(window, str) or len(window) != 32
+                or not URLSAFE.fullmatch(window) or type(closed) is not bool):
+            return
+        with self._lock:
+            before = self._desktop_open()
+            if closed:
+                if window not in self._windows:
+                    return
+                del self._windows[window]
+                self._last_window_closed = not self._windows
+            elif window in self._windows or len(self._windows) < 256:
+                self._windows[window] = self._monotonic()
+                self._last_window_closed = False
+            if before != self._desktop_open():
+                self._wake.set()
+
+    def _post(self, path, payload, token=None, *, origin=None):
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        request = Request(self.origin + path, json.dumps(payload).encode("utf-8"), headers, method="POST")
+        request = Request((origin or self.origin) + path, json.dumps(payload).encode("utf-8"), headers, method="POST")
+        timeout = 1.5 if payload.get("desktop_open") is False else REQUEST_TIMEOUT
         try:
-            with self._opener.open(request, timeout=REQUEST_TIMEOUT) as response:
+            with self._opener.open(request, timeout=timeout) as response:
                 body = response.read(MAX_RESPONSE + 1)
             if len(body) > MAX_RESPONSE:
                 raise ValueError()
             return json.loads(body)
         except HTTPError as error:
             error.close()
+            if path == "/api/v1/identity":
+                raise LicenseError("This address does not support FM portal verification.") from error
             if token and error.code == 401:
                 raise CredentialRejected("The portal requires this installation to be activated again.") from error
             if not token and error.code in (400, 401, 403, 409, 410, 422):
@@ -347,11 +407,11 @@ class LicenseClient:
         except (OSError, HTTPException, ValueError) as error:
             raise LicenseError("The license portal could not be reached or returned an invalid response.") from error
 
-    def _apply(self, reply):
+    def _apply(self, reply, *, new_binding=None):
         decision = Decision.verify(
             reply.get("decision") if isinstance(reply, dict) else None, self.key, self.installation_id
         )
-        previous = self._decision
+        previous = self._decision if new_binding is None else None
         if previous and (
             decision.version < previous.version or
             decision.version == previous.version and
@@ -365,11 +425,24 @@ class LicenseClient:
         if decision.enabled and verified_time >= decision.expires_at:
             raise LicenseError("The portal returned an expired access decision. Check the computer clock.")
         self._status()
+        if new_binding is not None:
+            self.origin = self._binding[0] = new_binding[0]
+            self._device_token = new_binding[1]
+            self._pending_activation = None
         self._time_floor = verified_time
         self._clock_unverified = False
         self._decision = decision
         self._online = True
         return self._status(save=decision != previous)
+
+    def _verify_portal(self, origin):
+        challenge = secrets.token_urlsafe(32)
+        reply = self._request("/api/v1/identity", {"challenge": challenge}, origin=origin)
+        message = b"FM Solutions portal v1\0" + origin.encode() + b"\0" + challenge.encode("ascii")
+        try:
+            self.key.verify(decode_urlsafe(reply["proof"]), message)
+        except (InvalidSignature, ValueError, TypeError, KeyError) as error:
+            raise LicenseError("This portal does not match your FM verification key. Contact your provider.") from error
 
     def activate(self, code, *, portal_url=None):
         if not isinstance(code, str) or not 1 <= len(code.strip()) <= 128:
@@ -378,31 +451,45 @@ class LicenseClient:
             with self._lock:
                 if self._stop.is_set():
                     raise LicenseError("FM Solutions is closing.")
-                if self._decision is not None:
-                    return self._status()
-                if portal_url is not None:
-                    origin = portal_origin(portal_url, self._allow_insecure_loopback)
-                    if origin != self.origin:
-                        if not self._allow_portal_selection:
-                            raise LicenseError("Enter the license portal URL configured for this installation.")
-                        self.origin = origin
-                        self._binding[0] = origin
-                        self._device_token = None
-                if self.origin is None:
+                origin = self.origin if portal_url is None else activation_origin(
+                    portal_url, self._allow_insecure_loopback
+                )
+                if origin is None:
                     raise LicenseError("Enter the developer portal address.")
-                if self._device_token is None:
-                    self._device_token = secrets.token_urlsafe(32)
-                self._can_transfer = False
-                if not self._save():
-                    raise LicenseError("The activation credential could not be saved on this computer.")
-                token = self._device_token
-            reply = self._request("/api/v1/activate", {
-                "installation_id": self.installation_id, "device_token": token, "code": code.strip(),
-            })
+                if not self._allow_portal_selection and origin != self.origin:
+                    raise LicenseError("Enter the configured developer portal address.")
+                if self._decision is not None:
+                    status = self._status()
+                    if "portal_url" not in status:
+                        return status
+                    if origin == self.origin:
+                        raise LicenseError("Reconnect to the current portal or enter the new portal URL.")
+            if self._allow_portal_selection:
+                self._verify_portal(origin)
             with self._lock:
                 if self._stop.is_set():
                     raise LicenseError("FM Solutions is closing.")
-                status = self._apply(reply)
+                if origin == self.origin and self._device_token:
+                    token = self._device_token
+                elif self._pending_activation and self._pending_activation[0] == origin:
+                    token = self._pending_activation[1]
+                else:
+                    token = secrets.token_urlsafe(32)
+                # Persist retries before sending the code. Keep the old binding until a signed reply arrives.
+                if self.origin is None:
+                    self.origin = self._binding[0] = origin
+                self._can_transfer = False
+                self._pending_activation = [origin, token]
+                if not self._save():
+                    raise LicenseError("The activation credential could not be saved on this computer.")
+            destination = {"origin": origin} if origin != self.origin else {}
+            reply = self._request("/api/v1/activate", {
+                "installation_id": self.installation_id, "device_token": token, "code": code.strip(),
+            }, **destination)
+            with self._lock:
+                if self._stop.is_set():
+                    raise LicenseError("FM Solutions is closing.")
+                status = self._apply(reply, new_binding=[origin, token])
             self._wake.set()
             return status
 
@@ -421,10 +508,12 @@ class LicenseClient:
                 if not token or self._decision is None:
                     return False
                 version, enabled = self._acknowledgement(state)
+                desktop_open = self._desktop_open()
                 presence = "locked" if state != "enabled" else "signed_in" if self._username else "login"
                 payload = {
                     "installation_id": self.installation_id, "username": self._username,
                     "app_state": presence, "applied_version": version, "applied_enabled": enabled,
+                    "desktop_open": desktop_open,
                 }
             try:
                 reply = self._request("/api/v1/heartbeat", payload, token)
@@ -464,5 +553,17 @@ class LicenseClient:
 
     def stop(self):
         with self._lock:
+            if self._stop.is_set():
+                return
             self._stop.set()
+            token = self._device_token if self._decision is not None and self._windows is None else None
         self._wake.set()
+        # Do not race an in-flight heartbeat or block shutdown on an unreachable portal.
+        if token and self._network_lock.acquire(timeout=1.0):
+            try:
+                with suppress(LicenseError):
+                    self._request("/api/v1/heartbeat", {
+                        "installation_id": self.installation_id, "app_state": "login", "desktop_open": False,
+                    }, token)
+            finally:
+                self._network_lock.release()

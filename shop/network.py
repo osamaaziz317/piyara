@@ -55,6 +55,8 @@ class SharedBooks:
         op = payload["op"]
         if op == "_backupOnClose":
             return self._backup(payload["ticket"])
+        if op == "licenseStatus" and "window" in payload:
+            self.license.desktop_activity(payload["window"], payload.get("closed", False))
         result, status, cookie = licensed_request(self.license, payload, token, network=self)
         if status == 200 and op in ("bootstrap", "claimOwner", "signIn", "status"):
             value = result["value"]
@@ -92,9 +94,18 @@ class DesktopLink:
         self.client = (LanClient.local(directory, port=port) if role == "server"
                        else LanClient(directory, port=port))
         self._ticket = None
+        self._window = secrets.token_urlsafe(24)
+        self._reported = False
 
     def close(self):
-        self.client.close()
+        try:
+            if self._reported:
+                self._reported = False
+                self.client.request({"op": "licenseStatus", "window": self._window, "closed": True}, "")
+        except (LanError, OSError):
+            pass
+        finally:
+            self.client.close()
 
     def transfer_license(self, previous):
         # Only the installed desktop and the local Windows service participate.
@@ -147,10 +158,15 @@ class DesktopLink:
                 return {"error": str(error)}, 409, None
             except (LanError, OSError) as error:
                 return {"error": str(error)}, 400, None
+        if op == "licenseStatus":
+            # Only the native desktop can report its lifetime. Connection probes have no window.
+            payload = {"op": op, "window": self._window}
         try:
             result, status, cookie = self.client.request(payload, token)
         except LanError as error:
             return {"error": str(error)}, 502, None
+        if op == "licenseStatus" and status == 200:
+            self._reported = True
         if "_backupTicket" in result:
             self._ticket = result.pop("_backupTicket")
         return result, status, cookie

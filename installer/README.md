@@ -16,7 +16,9 @@ When Setup finds existing local books, choose **Start fresh for a new client** f
 
 Install 64-bit Python 3.12 and Inno Setup 6.7.4 or later on the build machine. The build uses the Windows .NET Framework compiler for the bundled PostgreSQL service launcher. Obtain the PostgreSQL 18 x64 binary zip, a pinned Chromium x64 distribution with its notices, and the Microsoft Visual C++ x64 redistributable. Use the unpacked PostgreSQL directory that contains `bin`, `lib` and `share` and the Chromium directory that contains `chrome.exe`. Retain the exact vendor inputs or their hashes for repeat builds. [PostgreSQL downloads](https://www.postgresql.org/download/windows/) · [Chromium distribution](https://www.chromium.org/getting-involved/download-chromium/) · [Inno Setup](https://jrsoftware.org/inno-setup/downloads) · [Microsoft VC++ redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 
-Save the portal's HTTPS URL and public verification key to a build configuration file. The activation form shows the configured URL as a hint and requires the operator to enter it with the code.
+Save the portal's HTTPS URL and public verification key to a build configuration file. The activation form prefills the URL and accepts an edited address or a link ending in `/login`. Before sending the code, the desktop verifies that the portal can sign a challenge for that address with the matching key. A different signing key requires an updated build. An expired offline grant allows activation at a new address with a fresh code.
+
+The portal reports one software status per installation. On a Main Server, any open desktop on the shared books counts as running. The last desktop to exit normally reports closure. An idle service or missing window reports give no confirmation that the software is open. Update all paired desktops for accurate status.
 
 ```json
 {"portal_url":"https://licenses.example.com","public_key":"REPLACE_WITH_PORTAL_VERIFICATION_KEY"}
@@ -28,7 +30,7 @@ Generate the starting books in a new output directory. The generator starts a di
 py -3.12 -m venv .venv-release
 .\.venv-release\Scripts\python -m pip install -r installer\requirements-windows.txt
 .\.venv-release\Scripts\python -m installer.clean_seed --pg-bin C:\release-inputs\pgsql\bin build\client-seed
-.\.venv-release\Scripts\python installer\build_setup.py --version 1.2.0 `
+.\.venv-release\Scripts\python installer\build_setup.py --version 1.2.1 `
   --license-config C:\release-inputs\fm-license.json `
   --postgres C:\release-inputs\pgsql `
   --chromium C:\release-inputs\chrome-win `

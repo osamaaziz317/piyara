@@ -1,12 +1,15 @@
-# FM Solutions 1.2.0 ko shop ke Wi-Fi par chalana
+# FM Solutions 1.2.1 ko shop ke Wi-Fi par chalana
 
 Teeno laptops par ek hi **FM Solutions Setup.exe** chalayein. Sab ko shop ke trusted Wi-Fi se connect karein. Har laptop par Windows mein shop ke Wi-Fi ka network profile **Private** rakhein. Public Wi-Fi ko Private na banayein.
 
-## Agar V1.1.0 pehle se chal raha hai
+## Agar FM Solutions pehle se chal raha hai
 
 1. Sab laptops par entries save karein. Main Server par **Setup → Backup & restore → Download backup** se ek copy rakh lein. Phir sab apps band karein.
 2. Pehle Main Server par nayi EXE chalayein. **Main Server** aur **Keep the current business and update FM Solutions** chunein. **Start fresh** se naya khaali business banega.
-3. Dono clients par bhi nayi EXE chalayein. **Client Computer** chunein. Pehle wale Windows account se app kholein. Usi business ke liye purani pairing kaam karegi.
+3. Agar activation maange toh Main Server par provider ka portal URL check karein aur naya code daalein.
+4. Dono clients par bhi nayi EXE chalayein. **Client Computer** chunein. Pehle wale Windows account se app kholein. Usi business ke liye purani pairing kaam karegi.
+
+Developer portal par poore business ka ek software status aata hai. Kisi bhi laptop par FM khula ho toh **Running** dikhega. Aakhri window band hone ki khabar milne par **Closed** aayega. Iske liye sab laptops ko update karein.
 
 ## Laptop 1 par Main Server
 

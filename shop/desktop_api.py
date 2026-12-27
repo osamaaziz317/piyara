@@ -14,7 +14,7 @@ def installation_identity(conn):
     return str(UUID(value))
 
 
-def desktop_license(config, identity, directory, *, allow_loopback=False):
+def desktop_license(config, identity, directory, *, allow_loopback=False, background_service=False):
     def invalidate_sessions():
         with connect() as conn:
             conn.execute("DELETE FROM sessions")
@@ -24,7 +24,7 @@ def desktop_license(config, identity, directory, *, allow_loopback=False):
     return LicenseClient(
         portal_url, settings["public_key"], identity, directory / "licenses" / f"{identity}.bin",
         on_lock=invalidate_sessions, allow_insecure_loopback=allow_loopback,
-        allow_portal_selection=portal_url is None,
+        allow_portal_selection=True, background_service=background_service,
     )
 
 
@@ -35,7 +35,7 @@ def licensed_request(client, payload, token, *, network=None):
         return {"value": status}, 200, None
     if op == "activateLicense" and client:
         portal_url = payload.get("portalUrl")
-        if not isinstance(portal_url, str) or not 1 <= len(portal_url) <= 2048:
+        if not isinstance(portal_url, str) or not portal_url.strip() or len(portal_url) > 2048:
             return {"error": "Enter the developer portal address."}, 400, None
         try:
             status = client.activate(payload.get("code"), portal_url=portal_url)

@@ -57,6 +57,29 @@ class NetworkDesktopTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 link.request({"op": "updateServerAddress", "host": "192.168.3.22"}, "")
 
+    def test_only_native_windows_report_activity_and_close(self):
+        license_client = unittest.mock.Mock()
+        license_client.status.return_value = {"state": "enabled"}
+        with patch("shop.network.LanServer"):
+            service = SharedBooks(self.root, license_client)
+        service.local({"op": "licenseStatus"}, "")
+        license_client.desktop_activity.assert_not_called()
+        windows = set()
+        for role in ("server", "client"):
+            link = DesktopLink(role, self.root)
+            handler = service.local if role == "server" else service.remote
+            with patch.object(link.client, "request", side_effect=handler):
+                link.request({"op": "licenseStatus", "window": "spoofed", "closed": True}, "")
+                window, closed = license_client.desktop_activity.call_args.args
+                self.assertFalse(closed)
+                self.assertEqual(len(window), 32)
+                windows.add(window)
+                link.request({"op": "licenseStatus"}, "")
+                license_client.desktop_activity.assert_called_with(window, False)
+                link.close()
+                license_client.desktop_activity.assert_called_with(window, True)
+        self.assertEqual(len(windows), 2)
+
     def test_paired_remote_cannot_manage_the_main_server(self):
         with patch("shop.network.LanServer"):
             service = SharedBooks(self.root, unittest.mock.Mock())

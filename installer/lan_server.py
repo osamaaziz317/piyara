@@ -31,7 +31,7 @@ def run():
         raise ValueError("Main Server mode is required.")
     directory = root / "lan"
     config = Path(__file__).resolve().with_name("fm-license.json")
-    license_client = desktop_license(config, ready_database(), directory)
+    license_client = desktop_license(config, ready_database(), directory, background_service=True)
     books = SharedBooks(directory, license_client)
     license_client.start(wait_for_check=False)
     try:

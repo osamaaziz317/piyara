@@ -485,9 +485,13 @@ def main(parser_class=argparse.ArgumentParser):
     except (ValueError, KeyError, TypeError, OSError, psycopg.Error) as error:
         parser.exit(1, f"Could not open FM Solutions books. {error}\n")
 
-    if link:
-        link.transfer_license(config_dir() / "licenses" / f"{identity}.bin")
-    return launch_desktop(parser, args, license_client, owner_ready, identity, link)
+    try:
+        if link:
+            link.transfer_license(config_dir() / "licenses" / f"{identity}.bin")
+        return launch_desktop(parser, args, license_client, owner_ready, identity, link)
+    finally:
+        if link:
+            link.close()
 
 
 def launch_desktop(parser, args, license_client, owner_ready, identity, link):

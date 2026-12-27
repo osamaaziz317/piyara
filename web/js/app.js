@@ -82,7 +82,7 @@ const groups = [
 const rootDefaults = {accounting: 'accounting.ledger', reports: 'reports.financial', setup: 'setup.profile'};
 const categories = new Map(groups.map(group => [group.id, group]));
 const app = document.querySelector('#application');
-const version = '1.2.0';
+const version = '1.2.1';
 const desktop = window.fmDesktop || {};
 const isClient = desktop.role === 'client';
 const isServer = desktop.role === 'server';
@@ -889,14 +889,17 @@ function showRestrictedAccess({state, portal_url: suggestedPortalUrl}) {
   clearWorkspace();
   offlineNotice.hidden = true;
   const activating = !isClient && state === 'activation_required';
+  const moving = !isClient && state === 'verification_required' && Boolean(suggestedPortalUrl);
   const title = isClient ? 'Waiting for the Main Server' : activating ? 'Activate FM Solutions' : state === 'disabled' ? 'Access suspended' : 'Verify your license';
   const instructions = isClient
     ? 'Ask the owner to activate or verify FM Solutions on the Main Server. This laptop will reconnect automatically.'
     : activating
-    ? 'Connect to the internet and enter the portal URL and activation code from your software provider. The portal receives the signed-in username and connection status.'
+    ? 'Check the portal URL or paste your provider’s login link, then enter the code. The portal receives your username and app status.'
     : state === 'disabled'
       ? 'Contact your software provider to restore access. FM Solutions checks for changes automatically.'
-      : 'Connect to the internet. FM Solutions will verify access automatically.';
+      : moving
+        ? 'Reconnect to verify automatically. If your provider moved the portal, enter the new URL and a fresh code.'
+        : 'Connect to the internet. FM Solutions will verify access automatically.';
   document.title = `FM Solutions | ${title}`;
   const view = element('main', 'login-view', `
     <section class="login-form-side license-card" aria-labelledby="license-heading">
@@ -904,10 +907,10 @@ function showRestrictedAccess({state, portal_url: suggestedPortalUrl}) {
       <h1 id="license-heading" tabindex="-1">${title}</h1>
       <p>${instructions}</p>
       ${isClient ? '<button type="button" class="link-button" data-change-server>Change server</button>' : ''}
-      ${activating ? `
+      ${activating || moving ? `
         <form class="login-form">
           <label class="field">Developer portal URL
-            <input name="portalUrl" type="url" required maxlength="2048" autocomplete="url" spellcheck="false">
+            <input name="portalUrl" type="url" required maxlength="2048" autocomplete="url" spellcheck="false" placeholder="https://licenses.example.com">
           </label>
           <label class="field">Activation code
             <input name="code" required maxlength="128" autocomplete="off" spellcheck="false">
@@ -918,7 +921,7 @@ function showRestrictedAccess({state, portal_url: suggestedPortalUrl}) {
     </section>`);
   app.replaceChildren(view);
   view.querySelector('[data-change-server]')?.addEventListener('click', changeServer);
-  if (!activating) {
+  if (!activating && !moving) {
     view.querySelector('h1').focus();
     return;
   }
@@ -926,8 +929,8 @@ function showRestrictedAccess({state, portal_url: suggestedPortalUrl}) {
   const button = form.querySelector('button');
   const error = form.querySelector('[role="alert"]');
   const portalUrl = form.elements.portalUrl;
-  if (suggestedPortalUrl) portalUrl.placeholder = suggestedPortalUrl;
-  portalUrl.focus();
+  portalUrl.value = suggestedPortalUrl || '';
+  (portalUrl.value && !moving ? form.elements.code : portalUrl).focus();
   form.onsubmit = async event => {
     event.preventDefault();
     if (button.disabled) return;
