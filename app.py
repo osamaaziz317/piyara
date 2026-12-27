@@ -206,8 +206,12 @@ class PrototypeServer(ThreadingHTTPServer):
         if op == "activateLicense" and client:
             from shop.licensing import LicenseError
 
+            portal_url = payload.get("portalUrl")
+            if not isinstance(portal_url, str) or not 1 <= len(portal_url.strip()) <= 2048:
+                return {"error": "Enter the developer portal URL."}, HTTPStatus.BAD_REQUEST, None
             try:
-                return {"value": client.activate(payload.get("code"))}, HTTPStatus.OK, None
+                status = client.activate(payload.get("code"), portal_url=portal_url)
+                return {"value": status}, HTTPStatus.OK, None
             except LicenseError as error:
                 return {"error": str(error)}, HTTPStatus.CONFLICT, None
         if not client:
@@ -490,6 +494,7 @@ def main(parser_class=argparse.ArgumentParser):
                     state_path=config_dir() / "licenses" / f"{identity}.bin",
                     on_lock=invalidate_sessions,
                     allow_insecure_loopback=allow_loopback,
+                    allow_portal_selection=True,
                 )
     except (ValueError, KeyError, TypeError, OSError, psycopg.Error) as error:
         parser.exit(1, f"Could not open FM Solutions books. {error}\n")

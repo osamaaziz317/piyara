@@ -44,8 +44,8 @@ export async function licenseStatus() {
   return (await send({op: 'licenseStatus'})).value;
 }
 
-export async function activateLicense(code) {
-  return (await send({op: 'activateLicense', code})).value;
+export async function activateLicense(code, portalUrl) {
+  return (await send({op: 'activateLicense', code, portalUrl})).value;
 }
 
 function install(next) {

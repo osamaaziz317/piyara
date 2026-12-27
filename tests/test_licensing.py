@@ -66,6 +66,102 @@ class DesktopLicenseTests(unittest.TestCase):
         self.now += seconds
         self.elapsed += seconds
 
+    def selectable(self, *, signer=None, proof_origin=None):
+        def request(path, body, token=None, *, origin=None):
+            if path == "/api/v1/identity":
+                self.assertEqual(set(body), {"challenge"})
+                self.assertIsNone(token)
+                self.assertIsNotNone(origin)
+                message = (b"FM Solutions portal v1\0" + (proof_origin or origin).encode()
+                           + b"\0" + body["challenge"].encode())
+                return {"proof": encoded((signer or self.key).sign(message))}
+            return self.transport(path, body, token)
+
+        return LicenseClient(
+            "https://licenses.example.com", self.key.public_key().public_bytes_raw(),
+            self.installation, self.state, clock=lambda: self.now, monotonic=lambda: self.elapsed,
+            transport=request, allow_portal_selection=True,
+        )
+
+    def test_selected_portal_and_pending_retry_survive_restart(self):
+        url = "https://other.example.com"
+        client = self.selectable()
+        self.assertEqual(client.status()["portal_url"], "https://licenses.example.com")
+        self.failure = LicenseError("Lost reply")
+        with self.assertRaises(LicenseError):
+            client.activate("code", portal_url=url + "/login")
+        pending = self.selectable()
+        self.assertEqual(pending.status()["portal_url"], url)
+        self.failure = None
+        self.assertEqual(pending.activate("code", portal_url=url + "/")["state"], "enabled")
+        self.assertEqual(self.calls[0], self.calls[1])
+        restarted = self.selectable()
+        self.assertEqual(restarted.origin, url)
+        self.assertEqual(restarted.status()["state"], "enabled")
+        self.assertEqual(self.client().status()["state"], "activation_required")
+
+    def test_untrusted_address_never_receives_code_or_device_data(self):
+        client = self.selectable()
+        for address in ("", "http://other.example.com", "https://user@other.example.com",
+                        "https://other.example.com/a", "https://other.example.com/login?code=secret",
+                        "https://other.example.com/#", "https://other.example.com:65536"):
+            with self.subTest(address=address), self.assertRaises(LicenseError):
+                client.activate("code", portal_url=address)
+        for invalid in (self.selectable(signer=Ed25519PrivateKey.generate()),
+                        self.selectable(proof_origin="https://wrong.example.com")):
+            with self.assertRaises(LicenseError):
+                invalid.activate("code", portal_url="https://other.example.com")
+        self.assertFalse(self.calls)
+        self.assertFalse(self.state.exists())
+
+    def test_expired_grant_can_move_without_leaking_old_token_or_losing_binding_on_failure(self):
+        first = self.selectable()
+        first.activate("first", portal_url=first.origin)
+        prior_token = self.calls[-1][1]["device_token"]
+        url = "https://next.example.com"
+        self.advance(OFFLINE_SECONDS)
+        self.assertEqual(first.status()["state"], "verification_required")
+        self.failure = LicenseError("Failed")
+        with self.assertRaises(LicenseError):
+            first.activate("next", portal_url=url)
+        pending = self.selectable()
+        self.assertEqual(pending.origin, first.origin)
+        self.assertEqual(pending.status()["portal_url"], url)
+        self.assertNotEqual(prior_token, self.calls[-1][1]["device_token"])
+        self.reply, self.failure = self.decision(), None
+        self.assertEqual(pending.activate("next", portal_url=url)["state"], "enabled")
+        self.assertEqual(self.selectable().origin, url)
+
+    def test_close_notifies_once_and_preserves_grant_until_next_launch(self):
+        client = self.selectable()
+        client.activate("code", portal_url=client.origin)
+        token = self.calls[-1][1]["device_token"]
+        client._heartbeat()
+        self.assertTrue(self.calls[-1][1]["desktop_open"])
+        client.stop()
+        client.stop()
+        self.assertEqual(len(self.calls), 3)
+        self.assertFalse(self.calls[-1][1]["desktop_open"])
+        self.assertEqual(self.calls[-1][2], token)
+        restarted = self.selectable()
+        self.assertEqual(restarted.status()["state"], "enabled")
+        self.failure = LicenseError("Offline")
+        restarted.stop()
+
+    def test_desktop_api_requires_url_and_accepts_a_login_link(self):
+        from app import PrototypeServer
+
+        client = self.selectable()
+        with PrototypeServer(0, False, client) as server:
+            payload = {"op": "activateLicense", "code": "client-code"}
+            self.assertEqual(server.request(payload, None)[1], 400)
+            self.assertEqual(self.calls, [])
+            payload["portalUrl"] = "https://portal.example.test/login/"
+            result, status, _ = server.request(payload, None)
+            self.assertEqual(status, 200)
+            self.assertEqual(result["value"]["state"], "enabled")
+            self.assertEqual(client.origin, "https://portal.example.test")
+
     def test_activation_retry_keeps_device_credential_across_restarts(self):
         first = self.client()
         self.failure = LicenseError("Network unavailable")

@@ -2,7 +2,9 @@
 
 Use the setup package on Windows 11 x64. The operator approves the Windows admin prompt and opens the desktop shortcut as the shop's Windows user. FM Solutions asks for a new application owner password the first time. Staff accounts keep their roles and can receive new passwords in Users & permissions.
 
-The desktop needs an internet connection for its first license activation. The [developer portal](../developer_portal/README.md) provides an activation code for each client. An enabled check grants up to seven days of offline access when the portal issues a seven-day decision. Existing 24-hour decisions retain their signed expiry.
+The desktop needs an internet connection for first activation. Confirm or edit the suggested HTTPS portal URL and enter the client’s activation code. A sign-in link ending in `/login` also works. The desktop verifies the configured public key before sending a code to the portal. Use a compatible portal that supports `/api/v1/identity`. A different signing key requires the provider to update the desktop's trusted `fm-license.json`.
+
+The selected address is saved with the signed grant. If the portal moves while the old one is offline, the verification screen allows a new address and activation code after the previous grant expires. An enabled check grants up to seven days of offline access. Existing 24-hour decisions retain their signed expiry. While running, the desktop reports its status every 30 seconds and sends a final close notification on normal exit.
 
 ## Freeze the release snapshot
 

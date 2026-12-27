@@ -47,17 +47,25 @@ def decode_urlsafe(value):
 
 def portal_origin(value, allow_insecure_loopback):
     try:
-        if not isinstance(value, str) or any(ord(char) <= 32 for char in value) or "\\" in value:
+        if (not isinstance(value, str) or len(value) > 2048 or not value.isascii()
+                or any(ord(char) <= 32 or ord(char) == 127 for char in value) or "\\" in value):
             raise ValueError()
         url = urlsplit(value)
         loopback = allow_insecure_loopback and url.scheme == "http" and url.hostname in ("127.0.0.1", "::1")
         if (url.scheme != "https" and not loopback or not url.hostname or url.username is not None
                 or url.path not in ("", "/") or url.query or url.fragment
-                or url.port == 0 or "?" in value or "#" in value):
+                or url.port == 0 or "?" in value or "#" in value or url.netloc.endswith(":")
+                or not re.fullmatch(r"[a-zA-Z0-9.:-]+", url.hostname)):
             raise ValueError()
     except ValueError as error:
         raise LicenseError("The license portal address must be an HTTPS origin.") from error
-    return value.rstrip("/")
+    return f"{url.scheme}://{url.netloc.lower()}"
+
+
+def activation_origin(value, allow_insecure_loopback):
+    if isinstance(value, str):
+        value = value.strip().removesuffix("/").removesuffix("/login")
+    return portal_origin(value, allow_insecure_loopback)
 
 
 def verification_key(value):
@@ -146,8 +154,12 @@ def protect_windows(data, *, decrypt=False):
 
 class LicenseClient:
     def __init__(self, portal_url, public_key, installation_id, state_path, *, on_lock=None,
-                 allow_insecure_loopback=False, clock=time.time, monotonic=time.monotonic, transport=None):
+                 allow_insecure_loopback=False, allow_portal_selection=False,
+                 clock=time.time, monotonic=time.monotonic, transport=None):
         self.origin = portal_origin(portal_url, allow_insecure_loopback)
+        self._allow_insecure_loopback = allow_insecure_loopback
+        self._allow_portal_selection = allow_portal_selection
+        self._pending_activation = None
         self.key = verification_key(public_key)
         self.installation_id = str(UUID(str(installation_id)))
         self.state_path = Path(state_path)
@@ -180,7 +192,11 @@ class LicenseClient:
     def _load(self):
         try:
             state = json.loads(protect_windows(self.state_path.read_bytes(), decrypt=True))
-            if state["binding"] != self._binding:
+            binding = state["binding"]
+            if not isinstance(binding, list) or len(binding) != 3 or binding[1:] != self._binding[1:]:
+                return
+            saved_origin = portal_origin(binding[0], self._allow_insecure_loopback)
+            if not self._allow_portal_selection and saved_origin != self.origin:
                 return
             token = state["device_token"]
             encoded = state["decision"]
@@ -191,8 +207,15 @@ class LicenseClient:
                     or encoded is not None and token is None):
                 return
             decision = Decision.verify(encoded, self.key, self.installation_id) if encoded is not None else None
+            retry = state.get("pending_activation")
+            if retry is not None and (not isinstance(retry, list) or len(retry) != 2
+                                      or portal_origin(retry[0], self._allow_insecure_loopback) != retry[0]
+                                      or len(decode_urlsafe(retry[1])) != 32):
+                return
         except (OSError, ValueError, TypeError, KeyError):
             return
+        self.origin = self._binding[0] = saved_origin
+        self._pending_activation = retry
         self._decision = decision
         self._device_token = token
         self._wipe_pending = pending and self.on_lock is not None
@@ -208,6 +231,7 @@ class LicenseClient:
             "decision": self._decision.encoded if self._decision else None,
             "time_floor": int(self._time_floor),
             "wipe_pending": self._wipe_pending,
+            "pending_activation": self._pending_activation,
         }
         temporary = None
         try:
@@ -269,7 +293,12 @@ class LicenseClient:
         if state == "enabled" and (self._wipe_pending or self._storage_error):
             state = "verification_required"
         self._was_enabled = state == "enabled"
-        return {"state": state, "expires_at": expires, "offline": not self._online}
+        status = {"state": state, "expires_at": expires, "offline": not self._online}
+        if self._allow_portal_selection and (state == "activation_required" or (
+            state == "verification_required" and expires is not None and now >= expires
+        )):
+            status["portal_url"] = self._pending_activation[0] if self._pending_activation else self.origin
+        return status
 
     def status(self):
         with self._lock:
@@ -282,21 +311,26 @@ class LicenseClient:
 
     def set_username(self, username):
         with self._lock:
-            self._username = username
+            if self._username != username:
+                self._username = username
+                self._wake.set()
 
-    def _post(self, path, payload, token=None):
+    def _post(self, path, payload, token=None, *, origin=None):
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        request = Request(self.origin + path, json.dumps(payload).encode("utf-8"), headers, method="POST")
+        request = Request((origin or self.origin) + path, json.dumps(payload).encode("utf-8"), headers, method="POST")
+        timeout = 1.5 if payload.get("desktop_open") is False else REQUEST_TIMEOUT
         try:
-            with self._opener.open(request, timeout=REQUEST_TIMEOUT) as response:
+            with self._opener.open(request, timeout=timeout) as response:
                 body = response.read(MAX_RESPONSE + 1)
             if len(body) > MAX_RESPONSE:
                 raise ValueError()
             return json.loads(body)
         except HTTPError as error:
             error.close()
+            if path == "/api/v1/identity":
+                raise LicenseError("This address does not support FM portal verification.") from error
             if token and error.code == 401:
                 raise CredentialRejected("The portal requires this installation to be activated again.") from error
             if not token and error.code in (400, 401, 403, 409, 410, 422):
@@ -305,11 +339,11 @@ class LicenseClient:
         except (OSError, HTTPException, ValueError) as error:
             raise LicenseError("The license portal could not be reached or returned an invalid response.") from error
 
-    def _apply(self, reply):
+    def _apply(self, reply, *, new_binding=None):
         decision = Decision.verify(
             reply.get("decision") if isinstance(reply, dict) else None, self.key, self.installation_id
         )
-        previous = self._decision
+        previous = self._decision if new_binding is None else None
         if previous and (
             decision.version < previous.version or
             decision.version == previous.version and
@@ -323,33 +357,66 @@ class LicenseClient:
         if decision.enabled and verified_time >= decision.expires_at:
             raise LicenseError("The portal returned an expired access decision. Check the computer clock.")
         self._status()
+        if new_binding is not None:
+            self.origin = self._binding[0] = new_binding[0]
+            self._device_token = new_binding[1]
+            self._pending_activation = None
         self._time_floor = verified_time
         self._clock_unverified = False
         self._decision = decision
         self._online = True
         return self._status(save=decision != previous)
 
-    def activate(self, code):
+    def _verify_portal(self, origin):
+        challenge = secrets.token_urlsafe(32)
+        reply = self._request("/api/v1/identity", {"challenge": challenge}, origin=origin)
+        message = b"FM Solutions portal v1\0" + origin.encode() + b"\0" + challenge.encode("ascii")
+        try:
+            self.key.verify(decode_urlsafe(reply["proof"]), message)
+        except (InvalidSignature, ValueError, TypeError, KeyError) as error:
+            raise LicenseError("This portal does not match your FM verification key. Contact your provider.") from error
+
+    def activate(self, code, *, portal_url=None):
         if not isinstance(code, str) or not 1 <= len(code.strip()) <= 128:
             raise LicenseError("Enter the activation code from your software provider.")
         with self._network_lock:
             with self._lock:
                 if self._stop.is_set():
                     raise LicenseError("FM Solutions is closing.")
+                origin = self.origin if portal_url is None else activation_origin(
+                    portal_url, self._allow_insecure_loopback
+                )
+                if not self._allow_portal_selection and origin != self.origin:
+                    raise LicenseError("Enter the configured developer portal address.")
                 if self._decision is not None:
-                    return self._status()
-                if self._device_token is None:
-                    self._device_token = secrets.token_urlsafe(32)
-                if not self._save():
-                    raise LicenseError("The activation credential could not be saved on this computer.")
-                token = self._device_token
-            reply = self._request("/api/v1/activate", {
-                "installation_id": self.installation_id, "device_token": token, "code": code.strip(),
-            })
+                    status = self._status()
+                    if "portal_url" not in status:
+                        return status
+                    if origin == self.origin:
+                        raise LicenseError("Reconnect to the current portal or enter the new portal URL.")
+            if self._allow_portal_selection:
+                self._verify_portal(origin)
             with self._lock:
                 if self._stop.is_set():
                     raise LicenseError("FM Solutions is closing.")
-                status = self._apply(reply)
+                if origin == self.origin and self._device_token:
+                    token = self._device_token
+                elif self._pending_activation and self._pending_activation[0] == origin:
+                    token = self._pending_activation[1]
+                else:
+                    token = secrets.token_urlsafe(32)
+                # Persist retries before sending the code. Keep the old binding until a signed reply arrives.
+                self._pending_activation = [origin, token]
+                if not self._save():
+                    raise LicenseError("The activation credential could not be saved on this computer.")
+            destination = {"origin": origin} if origin != self.origin else {}
+            reply = self._request("/api/v1/activate", {
+                "installation_id": self.installation_id, "device_token": token, "code": code.strip(),
+            }, **destination)
+            with self._lock:
+                if self._stop.is_set():
+                    raise LicenseError("FM Solutions is closing.")
+                status = self._apply(reply, new_binding=[origin, token])
             self._wake.set()
             return status
 
@@ -372,6 +439,7 @@ class LicenseClient:
                 payload = {
                     "installation_id": self.installation_id, "username": self._username,
                     "app_state": presence, "applied_version": version, "applied_enabled": enabled,
+                    "desktop_open": True,
                 }
             try:
                 reply = self._request("/api/v1/heartbeat", payload, token)
@@ -411,5 +479,17 @@ class LicenseClient:
 
     def stop(self):
         with self._lock:
+            if self._stop.is_set():
+                return
             self._stop.set()
+            token = self._device_token if self._decision is not None else None
         self._wake.set()
+        # Do not race an in-flight heartbeat or block shutdown on an unreachable portal.
+        if token and self._network_lock.acquire(timeout=0.25):
+            try:
+                with suppress(LicenseError):
+                    self._request("/api/v1/heartbeat", {
+                        "installation_id": self.installation_id, "app_state": "login", "desktop_open": False,
+                    }, token)
+            finally:
+                self._network_lock.release()

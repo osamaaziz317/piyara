@@ -857,27 +857,33 @@ offlineNotice.hidden = true;
 offlineNotice.setAttribute('role', 'status');
 app.after(offlineNotice);
 
-function showRestrictedAccess({state}) {
+function showRestrictedAccess({state, portal_url: suggestedPortalUrl}) {
   if (displayedAccess === state) return;
   displayedAccess = state;
   clearSession();
   clearWorkspace();
   offlineNotice.hidden = true;
   const activating = state === 'activation_required';
+  const moving = state === 'verification_required' && Boolean(suggestedPortalUrl);
   const title = activating ? 'Activate FM Solutions' : state === 'disabled' ? 'Access suspended' : 'Verify your license';
   const instructions = activating
-    ? 'Connect to the internet and enter the activation code from your software provider. The portal receives the signed-in username and connection status.'
+    ? 'Confirm your provider’s portal URL and enter the activation code. The portal receives your username and app status.'
     : state === 'disabled'
       ? 'Contact your software provider to restore access. FM Solutions checks for changes automatically.'
-      : 'Connect to the internet. FM Solutions will verify access automatically.';
+      : moving
+        ? 'Reconnect to verify automatically. If your provider moved the portal, enter the new URL and a fresh code.'
+        : 'Connect to the internet. FM Solutions will verify access automatically.';
   document.title = `FM Solutions | ${title}`;
   const view = element('main', 'login-view', `
     <section class="login-form-side license-card" aria-labelledby="license-heading">
       ${mark()}
       <h1 id="license-heading" tabindex="-1">${title}</h1>
       <p>${instructions}</p>
-      ${activating ? `
+        ${activating || moving ? `
         <form class="login-form">
+            <label class="field">Developer portal URL
+              <input name="portalUrl" type="url" required maxlength="2048" autocomplete="url" spellcheck="false" placeholder="https://licenses.example.com">
+            </label>
           <label class="field">Activation code
             <input name="code" required maxlength="128" autocomplete="off" spellcheck="false">
           </label>
@@ -886,21 +892,23 @@ function showRestrictedAccess({state}) {
         </form>` : ''}
     </section>`);
   app.replaceChildren(view);
-  if (!activating) {
+  if (!activating && !moving) {
     view.querySelector('h1').focus();
     return;
   }
   const form = view.querySelector('form');
   const button = form.querySelector('button');
   const error = form.querySelector('[role="alert"]');
-  form.elements.code.focus();
+  const portalUrl = form.elements.portalUrl;
+  portalUrl.value = suggestedPortalUrl || '';
+  (portalUrl.value && !moving ? form.elements.code : portalUrl).focus();
   form.onsubmit = async event => {
     event.preventDefault();
     if (button.disabled) return;
     button.disabled = true;
     error.hidden = true;
     try {
-      await activateLicense(form.elements.code.value.trim());
+      await activateLicense(form.elements.code.value.trim(), portalUrl.value.trim());
       await refreshDesktop();
     } catch (failure) {
       error.textContent = failure.message;
