@@ -1,13 +1,14 @@
 """Validated licenses, sessions and audit records for one portal dictionary."""
 
+import calendar
 import os
 import re
 import secrets
 import uuid
-from datetime import UTC, datetime, timedelta
-from typing import Literal
+from datetime import UTC, date, datetime, timedelta, timezone
+from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, PositiveInt, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt, model_validator
 from typing_extensions import NotRequired, TypedDict
 
 from . import config
@@ -30,6 +31,27 @@ def developer_credentials():
 
 def now():
     return datetime.now(UTC)
+
+
+def billing_today():
+    return now().astimezone(timezone(timedelta(hours=5))).date()
+
+
+# Keep the next due date representable even for dates in imported backups.
+MAX_PAYMENT_MONTHS = 1000 * 12 - 1
+
+
+class Billing(TypedDict):
+    activated_on: Annotated[date, Field(le=date.max.replace(year=date.max.year - 1000))]
+    payments: Annotated[list[date], Field(max_length=MAX_PAYMENT_MONTHS)]
+
+
+def payment_due(billing: Billing):
+    # Always count from activation so January 31 -> February 28 -> March 31.
+    start = billing["activated_on"]
+    year_offset, month_index = divmod(start.month + len(billing["payments"]), 12)
+    year, month = start.year + year_offset, month_index + 1
+    return date(year, month, min(start.day, calendar.monthrange(year, month)[1]))
 
 
 class Notice(TypedDict):
@@ -60,6 +82,7 @@ class License(TypedDict):
     applied_version: PositiveInt | None
     applied_enabled: bool | None
     deleted_at: AwareDatetime | None
+    billing: NotRequired[Billing]
 
 
 class Event(TypedDict):
@@ -162,6 +185,7 @@ class PortalState(BaseModel):
                for r in self.licenses.values()):
             raise InstallationConflict()
         row.update(installation_id=installation_id, device_hash=hashed)
+        row.setdefault("billing", Billing(activated_on=billing_today(), payments=[]))
         return dict(row)
 
     def heartbeat(self, installation_id, credential, username, app_state, applied_version, applied_enabled,

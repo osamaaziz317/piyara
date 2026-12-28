@@ -4,7 +4,7 @@ import hmac
 import os
 import re
 import secrets
-from datetime import UTC
+from datetime import UTC, date
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -65,8 +65,31 @@ def configured_origin(public_origin: str | None = None):
     return f"{parsed.scheme}://{parsed.netloc.lower()}"
 
 
+def payment_schedule(billing, today):
+    if not billing:
+        return None
+    due = store.payment_due(billing)
+    days = (due - today).days
+    if days < 0:
+        status = "Overdue"
+    elif days == 0:
+        status = "Due today"
+    elif days <= 7:
+        status = "Due soon"
+    else:
+        status = "Upcoming"
+    return {
+        "start": billing["activated_on"],
+        "due": due,
+        "days": abs(days),
+        "status": status,
+        "last_paid": billing["payments"][-1] if billing["payments"] else None,
+    }
+
+
 def display_licenses(licenses):
     states = {"login": "At login", "signed_in": "Signed in", "locked": "Locked"}
+    today = store.billing_today()
     rows = []
     for license in licenses:
         seen = license["last_seen"]
@@ -101,6 +124,7 @@ def display_licenses(licenses):
             "enabled": enabled,
             "pending_label": ("Unlock pending" if enabled else "Lock pending") if pending else None,
             "has_device": has_device,
+            "schedule": payment_schedule(license.get("billing"), today),
         })
     return rows
 
@@ -324,8 +348,13 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
             context = {"developer_username": signed_in_developer(request, state)}
             context["key_backup_ready"] = recovery.published_backup(recovery_directory, public_key) is not None
             context["rows"] = display_licenses(state.license_rows())
+            context["today"] = store.billing_today()
             if notice == "empty-label":
                 context["error"] = "Enter a client name."
+            elif notice == "schedule-changed":
+                context["error"] = "This schedule has already changed. Check the current due date."
+            elif notice == "invalid-start":
+                context["error"] = "Enter an activation date on or before today."
             elif notice and re.fullmatch(r"[A-Za-z0-9_-]{22}", notice):
                 notice_cookie = notice_prefix + notice
                 code = request.cookies.get(notice_cookie, "")
@@ -362,6 +391,45 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
     def delete_license(request: Request, license_id: UUID, form: CheckForm):
         local_file.run(lambda state: state.delete_license(license_id, signed_in_developer(request, state)))
         return RedirectResponse("/", status_code=303)
+
+    @app.post("/licenses/{license_id}/billing")
+    def update_billing(
+        request: Request, license_id: UUID, form: CheckForm,
+        action: Annotated[Literal["start", "pay", "undo"], Form()],
+        expected_due: Annotated[date | None, Form()] = None,
+        activated_on: Annotated[date | None, Form()] = None,
+    ):
+        def update(state):
+            signed_in_developer(request, state)
+            row = state.active(license_id)
+            if row is None:
+                raise HTTPException(404, "Client license not found.")
+            billing = row.get("billing")
+            today = store.billing_today()
+            stale = RedirectResponse("/?notice=schedule-changed", status_code=303)
+            if action == "start":
+                # Earlier portal versions did not store the first activation.
+                if billing or row["installation_id"] is None:
+                    return stale
+                if not activated_on or activated_on > today:
+                    return RedirectResponse("/?notice=invalid-start", status_code=303)
+                row["billing"] = store.Billing(activated_on=activated_on, payments=[])
+            else:
+                # Check under the same file lock as the write, including double submits.
+                if not billing or expected_due != store.payment_due(billing):
+                    return stale
+                payments = billing["payments"]
+                if action == "pay":
+                    if len(payments) >= store.MAX_PAYMENT_MONTHS:
+                        raise HTTPException(409, "Payment history is full.")
+                    payments.append(today)
+                elif payments:
+                    payments.pop()
+                else:
+                    return stale
+            return RedirectResponse(f"/#license-{license_id}", status_code=303)
+
+        return local_file.run(update)
 
     @app.post("/licenses/{license_id}/access")
     def update_access(

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Client licenses · FM Solutions Developer Portal{% endblock %}
-{% block head %}<script src="/static/portal.js?v=2" defer></script>{% endblock %}
+{% block head %}<script src="/static/portal.js?v=3" defer></script>{% endblock %}
 {% block account %}
 <div class="account">
   <span>{{ developer_username }}</span>
@@ -95,6 +95,11 @@
   <section class="surface licenses" aria-labelledby="licenses-title">
     <div class="table-heading">
       <h2 id="licenses-title">Installations</h2>
+      <select id="payment-filter" aria-label="Filter by monthly payment status" hidden>
+        {% for status in ['All clients', 'Overdue', 'Due today', 'Due soon', 'Upcoming', 'Set date', 'Awaiting activation'] %}
+        <option value="{{ status }}">{{ status }}</option>
+        {% endfor %}
+      </select>
       <button type="button" class="secondary" id="refresh-licenses" hidden>Refresh</button>
       <p id="refresh-status" class="visually-hidden" role="status"></p>
     </div>
@@ -104,6 +109,7 @@
           <tr>
             <th scope="col">Client</th>
             <th scope="col">Activation</th>
+            <th scope="col">Monthly payment</th>
             <th scope="col">Software</th>
             <th scope="col">Last user</th>
             <th scope="col">Last seen</th>
@@ -112,7 +118,8 @@
         </thead>
         <tbody id="license-rows">
           {% for row in rows %}
-          <tr>
+          {% set schedule = row.schedule %}
+          <tr id="license-{{ row.id }}" data-payment="{{ schedule.status if schedule else ('Set date' if row.has_device else 'Awaiting activation') }}">
             <th scope="row" aria-labelledby="license-client-{{ row.id }}">
               <span id="license-client-{{ row.id }}" class="client-label">{{ row.label }}</span>
               <details class="device-actions delete-license">
@@ -124,7 +131,45 @@
                 </form>
               </details>
             </th>
-            <td data-label="Activation">{{ 'Activated' if row.has_device else 'Awaiting activation' }}</td>
+            <td data-label="Activation">
+              <span>{{ 'Activated' if row.has_device else 'Awaiting activation' }}</span>
+              {% if schedule %}
+              <time class="detail" title="First activation" datetime="{{ schedule.start }}">{{ schedule.start.strftime('%d %b %Y') }}</time>
+              {% endif %}
+            </td>
+            <td data-label="Monthly payment" class="billing">
+              {% if schedule %}
+              <div>
+                <span class="payment-status">{{ schedule.status }}</span>
+                <time class="due-date" datetime="{{ schedule.due }}">{{ schedule.due.strftime('%d %b %Y') }}</time>
+                {% if schedule.days %}
+                <span class="detail">{{ schedule.days }} day{{ 's' if schedule.days != 1 }} {{ 'late' if schedule.status == 'Overdue' else 'left' }}</span>
+                {% endif %}
+              </div>
+              <form action="/licenses/{{ row.id }}/billing" method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="expected_due" value="{{ schedule.due }}">
+                <button type="submit" name="action" value="pay" class="secondary mark-paid"
+                        aria-label="Mark {{ row.label }} paid for {{ schedule.due.strftime('%d %b %Y') }}">Mark paid</button>
+                {% if schedule.last_paid %}
+                <details class="device-actions">
+                  <summary>Paid on {{ schedule.last_paid.strftime('%d %b %Y') }}</summary>
+                  <button type="submit" name="action" value="undo" class="secondary">Undo last payment</button>
+                </details>
+                {% endif %}
+              </form>
+              {% elif row.has_device %}
+              <details class="device-actions">
+                <summary>Set activation date</summary>
+                <form action="/licenses/{{ row.id }}/billing" method="post" class="field">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <label for="start-{{ row.id }}">First activation</label>
+                  <input type="date" id="start-{{ row.id }}" name="activated_on" required max="{{ today }}">
+                  <button class="secondary" name="action" value="start" type="submit">Save date</button>
+                </form>
+              </details>
+              {% else %}–{% endif %}
+            </td>
             <td data-label="Software">
               {% if row.software %}
               <span class="presence {{ 'online' if row.online else 'offline' }}">{{ row.software }}</span>
@@ -160,11 +205,13 @@
             </td>
           </tr>
           {% else %}
-          <tr><td colspan="6" class="empty">No client licenses yet.</td></tr>
+          <tr><td colspan="7" class="empty">No client licenses yet.</td></tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
+    <p class="empty" id="no-payments" role="status" hidden>No clients match this filter.</p>
+    <p class="presence-note">Payments are due monthly from first activation (Pakistan time). Due soon means within 7 days. Mark paid advances one month. Access is controlled manually.</p>
     <p class="presence-note">Running means the app checked in recently. Closed means it reported closing. After 90 seconds without an update, the status changes to No signal. Older versions report a connection only.</p>
   </section>
 </main>

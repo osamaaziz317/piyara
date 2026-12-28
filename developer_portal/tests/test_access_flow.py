@@ -6,7 +6,7 @@ import secrets
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -79,6 +79,59 @@ class LoginForm(PortalTest):
 
 
 class AccessFlow(PortalTest):
+    def test_monthly_payments_follow_first_activation_in_pakistan_time(self):
+        self.client.get("/login")
+        self.form("/login", username="developer", password=self.password)
+        license_id, device = self.register("Monthly")
+        path = f"/licenses/{license_id}/billing"
+        self.assertNotIn("billing", self.state()["licenses"][license_id])
+        self.form(path, action="start", activated_on="2026-01-31")
+        self.assertNotIn("billing", self.state()["licenses"][license_id])
+        with patch("portal.store.now", return_value=datetime(2026, 1, 30, 19, tzinfo=UTC)):
+            self.assertEqual(self.activate(device).status_code, 200)
+        self.assertEqual(self.activate(device).status_code, 200)
+        for day, status in [(20, "Upcoming"), (21, "Due soon"), (28, "Due today")]:
+            with patch("portal.store.billing_today", return_value=date(2026, 2, day)):
+                page = self.client.get("/").text
+                self.assertIn(f'data-payment="{status}"', page)
+                self.assertIn("31 Jan 2026", page)
+                self.assertIn("28 Feb 2026", page)
+        with patch("portal.store.billing_today", return_value=date(2026, 3, 4)):
+            page = self.client.get("/").text
+            self.assertIn('data-payment="Overdue"', page)
+            self.assertIn("4 days late", page)
+            self.assertTrue(self.state()["licenses"][license_id]["enabled"])
+            pay = dict(action="pay", expected_due="2026-02-28")
+            self.assertEqual(self.form(path, **pay, csrf_token="wrong").status_code, 403)
+            self.assertEqual(self.form(path, **pay).status_code, 303)
+            self.assertIn("schedule-changed", self.form(path, **pay).headers["location"])
+            page = self.client.get("/").text
+            self.assertIn("31 Mar 2026", page)
+            self.assertIn("Paid on 04 Mar 2026", page)
+        replacement = self.form(f"/licenses/{license_id}/replace")
+        device["code"] = re.search(r'<code id="activation-code">([^<]+)', self.client.get(replacement.headers["location"]).text)[1]
+        self.assertEqual(self.activate(device).status_code, 200)
+        self.assertIn("31 Mar 2026", self.client.get("/").text)
+        self.form(path, action="undo", expected_due="2026-03-31")
+        self.assertIn("28 Feb 2026", self.client.get("/").text)
+
+    def test_legacy_activation_needs_a_real_start_date(self):
+        self.client.get("/login")
+        self.form("/login", username="developer", password=self.password)
+        license_id, device = self.register("Legacy")
+        self.activate(device)
+        state = self.state()
+        del state["licenses"][license_id]["billing"]
+        self.path.write_bytes(storage.encode_state(state))
+        self.heartbeat(device)
+        self.assertIn("Set activation date", self.client.get("/").text)
+        path = f"/licenses/{license_id}/billing"
+        self.form(path, action="start", activated_on="2099-01-01")
+        self.assertNotIn("billing", self.state()["licenses"][license_id])
+        self.form(path, action="start", activated_on="2024-01-31")
+        self.form(path, action="start", activated_on="2024-02-01")
+        self.assertIn("29 Feb 2024", self.client.get("/").text)
+
     def test_portal_proof_binds_the_configured_origin_and_challenge(self):
         challenge = secrets.token_urlsafe(32)
         result = self.client.post("/api/v1/identity", json={"challenge": challenge})

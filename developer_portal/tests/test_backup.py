@@ -63,6 +63,9 @@ class ClientBackupTests(unittest.TestCase):
         active, code = self.create(self.source, "Alif دکان")
         linked = dict(installation_id=str(uuid.uuid4()), device_token=secrets.token_urlsafe(32))
         self.assertEqual(self.source.post("/api/v1/activate", json={**linked, "code": code}).status_code, 200)
+        source_page = self.source.get("/").text
+        due = re.search(r'name="expected_due" value="([0-9-]+)"', source_page)[1]
+        self.post(self.source, f"/licenses/{active}/billing", action="pay", expected_due=due)
         self.post(self.source, f"/licenses/{active}/access", enabled="false")
         _, pending = self.create(self.source, "Pending")
         removed, _ = self.create(self.source, "Deleted")
@@ -87,6 +90,9 @@ class ClientBackupTests(unittest.TestCase):
         self.assertEqual(len(dest.sessions), 1)
         self.assertEqual(len(dest.access_audit), 4)
         self.assertFalse(dest.licenses[uuid.UUID(active)]["enabled"])
+        billing = dest.licenses[uuid.UUID(active)]["billing"]
+        self.assertEqual(len(billing["payments"]), 1)
+        self.assertEqual(billing["activated_on"], billing["payments"][0])
         page = self.dest.get("/")
         self.assertIn("Alif دکان", page.text)
         self.assertIn("Existing", page.text)

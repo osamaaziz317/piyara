@@ -3,6 +3,25 @@ const refreshButton = document.querySelector('#refresh-licenses');
 const refreshStatus = document.querySelector('#refresh-status');
 let refreshing = false;
 
+const paymentFilter = document.querySelector('#payment-filter');
+function filterPayments() {
+  const rows = licenseRows.querySelectorAll('[data-payment]');
+  const status = paymentFilter.value;
+  const totals = new Map([['All clients', rows.length]]);
+  for (const row of rows) {
+    const payment = row.dataset.payment;
+    totals.set(payment, (totals.get(payment) || 0) + 1);
+    row.hidden = status !== 'All clients' && payment !== status;
+  }
+  for (const option of paymentFilter.options) {
+    option.textContent = option.value + ' (' + (totals.get(option.value) || 0) + ')';
+  }
+  document.querySelector('#no-payments').hidden = !rows.length || totals.has(status);
+  paymentFilter.hidden = !rows.length;
+}
+paymentFilter.addEventListener('change', filterPayments);
+filterPayments();
+
 function isEditingLicense() {
   return licenseRows.contains(document.activeElement) || licenseRows.querySelector('details[open]');
 }
@@ -22,7 +41,8 @@ async function refreshLicenses(manual = false) {
     const newRows = documentResponse.querySelector('#license-rows');
     if (!newRows) throw new Error('Unable to refresh licenses.');
     if (!manual && isEditingLicense()) return;
-    if (licenseRows.innerHTML !== newRows.innerHTML) licenseRows.replaceChildren(...newRows.childNodes);
+    licenseRows.replaceChildren(...newRows.childNodes);
+    filterPayments();
     if (manual) refreshStatus.textContent = 'Licenses refreshed.';
   } catch {
     if (manual) refreshStatus.textContent = 'Could not refresh licenses. Try again.';

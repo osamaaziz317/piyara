@@ -2,6 +2,12 @@
 
 The portal saves licenses, device bindings, sessions, presence and access history in the `PORTAL_STATE` Python dictionary in `portal_state.py`. The file contains client names and access records. Keep it private and out of Git. Activation codes, device credentials and session tokens are stored as hashes.
 
+## Track monthly payments
+
+The first successful activation starts the schedule in Pakistan time. For previously activated clients, use **Set activation date** once with the original date. The first payment falls one calendar month later. A short month uses its last day, then the original day applies again. Replacing a device keeps the schedule.
+
+Filter **Installations** by **Due soon** (1–7 days), **Due today** or **Overdue**. Click **Mark paid** once per monthly payment received. The next date advances from the scheduled date even when a payment arrives late. Expand **Paid on** to undo the latest entry. The client backup includes these dates. Payment status is a reminder and access remains under manual control.
+
 ## Back up and move clients
 
 1. Sign in and click **Download backup** next to **Client licenses**. Save the dated `FM-clients-…-UTC.json` file somewhere private outside the hosting account. It is readable without a password. Keep it out of Git and avoid sharing it with clients.
