@@ -4,19 +4,27 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Developer Portal · FM Solutions{% endblock %}</title>
-  <link rel="stylesheet" href="/static/portal.css?v=5">
+  <link rel="icon" type="image/png" href="/static/fm.png">
+  <link rel="apple-touch-icon" href="/static/fm.png">
+  <meta name="theme-color" content="#102652">
+  <link rel="stylesheet" href="/static/portal.css?v=6">
   {% block head %}{% endblock %}
 </head>
 <body>
-  <header class="topbar">
+  {% macro portal_brand() %}
+  <div class="brand">
+    <span class="brand-mark"><img src="/static/fm.png" width="44" height="44" alt=""></span>
+    <span>FM Solutions<small>Developer Portal</small></span>
+  </div>
+  {% endmacro %}
+  {% block header %}
+  <header class="topbar brand-panel">
     <div class="frame topbar-content">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">FM</span>
-        <span>FM Solutions<small>Developer Portal</small></span>
-      </div>
+      {{ portal_brand() }}
       {% block account %}{% endblock %}
     </div>
   </header>
+  {% endblock %}
   {% block content %}{% endblock %}
 </body>
 </html>

@@ -18,6 +18,7 @@
 /static/*
 !/static/portal.css
 !/static/portal.js
+!/static/fm.png
 !/templates/
 /templates/*
 !/templates/base.html
