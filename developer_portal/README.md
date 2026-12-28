@@ -43,12 +43,12 @@ Move the generated password to separate secure storage. This command refuses to 
 
 ## Railway deployment
 
-Use [the Railway portal](https://fm-portal-production.up.railway.app/login) for client licenses. Pair each desktop with this installation's public configuration and an activation code issued here. Shop books stay on the desktop.
+Use [the Railway portal](https://fmsolutions.up.railway.app/login) for client licenses. Pair each desktop with this installation's public configuration and an activation code issued here. Shop books stay on the desktop.
 
 The production service `fm-portal` uses the Dockerfile in this directory and a single replica. Mount the same [persistent volume](https://docs.railway.com/volumes) at `/app/data` across deployments. Set the following service variables.
 
 ```text
-PORTAL_PUBLIC_ORIGIN=https://fm-portal-production.up.railway.app
+PORTAL_PUBLIC_ORIGIN=https://fmsolutions.up.railway.app
 PORTAL_STATE_FILE=/app/data/portal_state.py
 PORT=8000
 RAILWAY_RUN_UID=0
