@@ -4,8 +4,78 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from shop.db import business, connect, masters
-from shop.reports import report
+from shop.books import Posting
+from shop.db import business, connect, js, masters
+from shop.reports import daily_summary, report
+
+
+def check_cash_statement(conn):
+    # Isolate the example from any cash or bank accounts in the restored books.
+    for table in ("master", "document", "journal", "settlement", "movement"):
+        conn.execute(f"CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING ALL) ON COMMIT DROP")
+    for kind, key, fields in [
+        ("cash", "till", {}),
+        ("banks", "bank", {"openingBalance": 200, "openingType": "Credit"}),
+        ("parties", "customer", {"accountType": "Customer", "openingBalance": 900}),
+        ("items", "item", {}),
+        ("warehouses", "warehouse", {}),
+    ]:
+        conn.execute(
+            "INSERT INTO master(kind,id,code,details) VALUES (%s,%s,%s,%s)",
+            (kind, key, key, js(dict(fields, id=key, code=key, name=key))),
+        )
+    engine = Posting(conn, {"decimalPrecision": 2})
+    engine.opening()
+    first, second, third = "2026-12-01", "2026-12-02", "2026-12-03"
+
+    def post(seq, day, kind, *lines, **fields):
+        doc = dict(id=str(seq), number=str(seq), order=seq, date=day, kind=kind, status="posted", **fields)
+        if lines:
+            doc["voucherLines"] = list(lines)
+        conn.execute(
+            """INSERT INTO document(id,kind,number,day,sequence,status,source)
+               VALUES (%s,%s,%s,%s,%s,'posted',%s)""",
+            (doc["id"], kind, doc["number"], day, seq, js(doc)),
+        )
+        conn.execute("UPDATE document SET posted=%s WHERE id=%s", (js(engine.post(doc)), doc["id"]))
+
+    post(1, first, "counter", cashId="till", paid=20000, allowNegative=True,
+         lines=[{"itemId": "item", "quantity": 1, "rate": 20000}])
+    receipt = {"cashId": "till", "partyId": "customer"}
+    post(2, first, "receipt", dict(receipt, amount=6000), dict(receipt, amount=4000))
+    post(3, first, "payment", dict(receipt, amount=15000))
+    post(4, first, "opening", {"accountId": "till", "amount": 50000, "openingType": "Debit"})
+    post(5, second, "transfer", {"fromId": "till", "toId": "bank", "amount": 5000})
+    post(6, second, "journal", {"debitId": "till", "creditId": "customer", "amount": 30},
+         {"creditId": "till", "debitId": "customer", "amount": 10})
+    post(7, "2026-12-04", "opening", {"accountId": "till", "amount": 50, "openingType": "Credit"})
+
+    def statement(start, end, account="till"):
+        filters = {"from": start, "to": end, "account": account}
+        days = report(conn, {}, "cash-statement", filters)["days"]
+        if account:
+            assert days[-1]["closing"] == report(conn, {}, "account-ledger", filters)["closing"]
+        for day in days:
+            assert day["opening"] + day["received"] - day["paid"] == day["closing"]
+        return days
+
+    one, two = statement(first, second)
+    assert (one["opening"], one["received"], one["paid"], one["closing"]) == (50000, 30000, 15000, 65000)
+    assert [r["amount"] for r in one["receipts"]] == [20000, 6000, 4000]
+    assert two["opening"] == 65000 and two["closing"] == 60020
+    assert statement(second, second) == [two]
+    quiet, = statement(third, third)
+    assert quiet["opening"] == quiet["closing"] == 60020
+    bank, = statement(first, second, "bank")
+    assert bank["opening"] == -200 and bank["closing"] == 4800
+    assert statement(first, second, "")[-1]["closing"] == 64820
+    assert report(conn, {}, "cash-statement", {"from": first, "to": second})["days"] == [one, two]
+    daily = daily_summary(conn, masters(conn), first)
+    assert daily["closing"] == 65000 and daily["cashSales"] == 20000 and daily["collections"] == 10000
+    assert daily["bank"] == -200 and daily["otherOut"] == 15000
+    assert daily_summary(conn, masters(conn), second)["transfersOut"] == 5000
+    later = statement(first, "2026-12-04")[-1]
+    assert later["opening"] == later["closing"] == 59970 and not later["payments"]
 
 
 def check(conn):
@@ -59,5 +129,6 @@ if __name__ == "__main__":
         if not conn.info.dbname.startswith("fm_solutions_verification_"):
             raise ValueError("Use a disposable verification database.")
         check(conn)
+        check_cash_statement(conn)
         conn.rollback()
-    print("Bilingual unit labels and valid or stale report filters passed.")
+    print("Report labels, filters and daily cash balances passed.")

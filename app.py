@@ -64,10 +64,18 @@ def desktop_profile():
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "fm-solutions" / "prototype"
 
 
-def disable_print_headers(profile):
+def configure_desktop_profile(profile):
     preferences_path = profile / "Default" / "Preferences"
     preferences_path.parent.mkdir(parents=True, exist_ok=True)
     preferences = json.loads(preferences_path.read_text(encoding="utf-8")) if preferences_path.exists() else {}
+    # Only the dedicated FM Solutions browser profile is configured here.
+    preferences["credentials_enable_service"] = False
+    preferences["credentials_enable_autosignin"] = False
+    preferences["credentials_enable_autofill_passwords"] = False
+    preferences["credentials_enable_autosave"] = False
+    preferences["credentials_enable_passwordgeneration"] = False
+    preferences.setdefault("profile", {})["password_manager_enabled"] = False
+    preferences.setdefault("autofill", {}).update(profile_enabled=False, edge_autofill_ai_enabled=False)
     sticky = preferences.setdefault("printing", {}).setdefault("print_preview_sticky_settings", {})
     app_state = json.loads(sticky.get("appState") or '{"version":2}')
     app_state["isHeaderFooterEnabled"] = False
@@ -525,7 +533,7 @@ def launch_desktop(parser, args, license_client, owner_ready, identity, link):
         profile = (args.profile or default_profile).resolve()
         try:
             profile.mkdir(parents=True, exist_ok=True)
-            disable_print_headers(profile)
+            configure_desktop_profile(profile)
             if sys.platform == "win32" and getattr(sys, "frozen", False):
                 import ctypes
 

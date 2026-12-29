@@ -150,13 +150,8 @@ def check_schema(conn, *, allow_rollback=False):
     expected = [p.stem for p in migrations()]
     if versions == expected:
         return
-    # Source runs can use the books at 005 or 006. Never accept gaps or unknown migrations.
-    pending = expected[len(versions):]
-    if allow_rollback and versions == expected[:len(versions)] and pending in (
-        ["006_workspace_name"],
-        ["006_workspace_name", "007_installation_license"],
-        ["007_installation_license"],
-    ):
+    # Source previews can read earlier installations without upgrading live books.
+    if allow_rollback and versions == expected[:len(versions)] and 5 <= len(versions) <= 7:
         return
     raise ValueError("Database schema mismatch. Check the app version and run init-db.")
 

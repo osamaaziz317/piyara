@@ -2,7 +2,7 @@ import { DOCUMENT_TYPES } from './demo-seed.js';
 import { printRecord } from './entry-ui.js';
 import { paginateView } from './pagination.js';
 import { options } from './secondary-components.js';
-import { formatDateInput, parseDateInput } from './ui.js';
+import { dayButtons, formatDateInput, parseDateInput, reportDay } from './ui.js';
 
 const route = 'reports.cash-statement';
 const report = 'cash-statement';
@@ -55,7 +55,7 @@ function statementHeader(ui, account, day, printed, page, total) {
   const heading = page === 1 ? 'h1' : 'p';
   const dates = day.endDate && day.endDate !== day.date ? `${shortDate(day.date)} – ${shortDate(day.endDate)}` : shortDate(day.date);
   return `<header class="cash-header">
-    <${heading} class="cash-company">---${ui.escape(account?.name || 'All Companies')}---</${heading}>
+    <${heading} class="cash-company">---${ui.escape(account?.name || 'All cash and bank accounts')}---</${heading}>
     <div class="cash-page-info"><p>Page ${page} of ${total}</p><p>${printed}</p></div>
     <p class="cash-title" lang="ur" dir="rtl">روکڑ</p>
     <p class="cash-day"><strong>${dates}</strong><span lang="ur" dir="rtl">تاریخ :</span></p>
@@ -243,6 +243,7 @@ export function renderCashStatement(ui) {
     <label class="field"><span>To date (DD-MM-YYYY)</span><input name="to" type="text" inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off" required></label>
     <label class="field"><span>Account</span><select name="account" disabled></select></label>
     <label class="field"><span>Find an account</span><input name="account-search" type="search" placeholder="Name or account code" dir="auto" autocomplete="off"></label>
+    ${dayButtons}<button type="submit" class="btn btn-primary">View statement</button>
   </form>
   <p class="card report-notice no-print" role="status">Loading accounts…</p>
   <p class="inline-error report-error no-print" role="alert" hidden></p>`;
@@ -257,7 +258,7 @@ export function renderCashStatement(ui) {
   function updateOptions(selected) {
     const query = normalize(search.value).split(/\s+/).filter(Boolean);
     const matches = accounts.filter(row => query.every(word => normalize(accountText(row)).includes(word)));
-    account.innerHTML = options(ui, [['', 'All cash and bank accounts'], ...matches.map(row => [row.id, accountText(row)])], selected);
+    account.innerHTML = options(ui, [['@cash', 'Cash only · صرف نقد'], ['', 'All cash and bank accounts'], ...matches.map(row => [row.id, accountText(row)])], selected);
   }
 
   let revision;
@@ -274,7 +275,7 @@ export function renderCashStatement(ui) {
       const { options } = await ui.demo.reportData(report);
       if (!current()) return false;
       if (revision !== ui.demo.revision()) return loadAccounts();
-      const selected = account.disabled ? filters.account ?? '' : account.value;
+      const selected = account.disabled ? (filters.cashOnly || filters.account == null ? '@cash' : filters.account) : account.value;
       accounts = options.account;
       updateOptions(selected);
       account.disabled = false;
@@ -328,14 +329,23 @@ export function renderCashStatement(ui) {
           invalid.reportValidity();
           return;
         }
-        await ui.go(route, { open: true, filters: { from: fromDate, to: toDate, account: account.value, search: search.value } });
+        const cashOnly = account.value === '@cash';
+        await ui.go(route, { open: true, filters: { from: fromDate, to: toDate, account: cashOnly ? '' : account.value, cashOnly, search: search.value } });
       } finally {
         opening = false;
       }
     });
   }
 
-  form.addEventListener('change', event => { if (event.target === account || event.target === to) open(); });
+  form.addEventListener('click', event => {
+    const button = event.target.closest('[data-day]');
+    if (!button) return;
+    from.value = to.value = formatDateInput(reportDay(Number(button.dataset.day)));
+    open();
+  });
+  form.addEventListener('change', event => {
+    if (event.target === from || event.target === to) validateDateRange(false, false);
+  });
   form.addEventListener('submit', event => { event.preventDefault(); open(); });
   form.addEventListener('keydown', async event => {
     if (event.key !== 'Enter' || event.isComposing) return;

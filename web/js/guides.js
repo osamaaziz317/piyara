@@ -59,8 +59,8 @@ export const guides = [
   {
     question: 'Receive a payment',
     urduTitle: 'وصولی درج کریں',
-    answer: 'Open Financial Transactions → Cash receipt voucher. Add one line for each receipt, with the party, amount, receiving account and payment method. Enter an invoice number in Reference number to allocate that receipt to the invoice. Check the voucher total and press F6 to save.',
-    urdu: 'مالی لین دین میں وصولی کا واؤچر کھولیں۔ پارٹی اور رقم وصول کرنے والا نقد یا بینک کھاتہ منتخب کریں۔ رقم، حوالہ اور تفصیل لکھ کر واؤچر محفوظ کریں۔',
+    answer: 'Open Financial Transactions → Cash receipt voucher. Choose the party, enter the amount and select the receiving account and payment method. Choose an unpaid bill or leave Reference number blank to pay the oldest bills first. For extra payment on a selected bill, choose Apply to next bill or Keep on account. Press F6 to save.',
+    urdu: 'وصولی کا واؤچر کھولیں۔ پارٹی، رقم، کھاتہ اور طریقہ وصولی درج کریں۔ مطلوبہ بل منتخب کریں یا پرانے بل پہلے ادا کرنے کے لیے حوالہ خالی چھوڑیں۔ منتخب بل سے زائد رقم اگلے بل میں لگائیں یا کھاتے میں رکھیں۔ محفوظ کرنے کے لیے F6 دبائیں۔',
   },
   {
     question: 'Check a party ledger',
@@ -72,9 +72,29 @@ export const guides = [
 
 export const faq = [
   {
+    question: 'How do I match the paper register?',
+    answer: 'In Cash receipt or Cash payment, enter the paper totals for Manual Jama and Manual Banam. Software includes the lines you are entering. Posted shows only saved entries on the other side. Short or over shows the difference. These checks stay in this session by date and do not post any money. Counter sales are separate.',
+    urdu: 'وصولی یا ادائیگی میں کاغذی روزنامچے کا جمع اور بنام درج کریں۔ اپنی طرف کا حساب نئی لائنوں سمیت اور دوسری طرف کا صرف محفوظ واؤچر سے ملتا ہے۔ فرق وہیں نظر آئے گا۔ یہ اعداد صرف حساب ملانے کے لیے ہیں۔ کاؤنٹر سیل الگ ہے۔',
+  },
+  {
+    question: 'How do I correct a voucher without losing my place?',
+    answer: 'Open Party ledger in another tab. Double-click a row or click its voucher number. Press F4 to edit and F6 to save and return. A dot on a tab marks unsaved work. Finish an open entry of the same type before editing another one.',
+    urdu: 'دوسرے ٹیب میں پارٹی لیجر کھولیں۔ لائن پر دو بار یا واؤچر نمبر پر ایک بار کلک کریں۔ تبدیلی کے لیے F4 اور محفوظ کر کے واپس آنے کے لیے F6 دبائیں۔ ٹیب پر نقطہ ادھوری انٹری کی نشانی ہے۔',
+  },
+  {
+    question: 'Which rates appear on the invoice?',
+    answer: 'The item shows current warehouse stock, standard sale price and the most recent accessible purchase and sale rates through the invoice date. Select a party for its last rate. A below-purchase warning lets you check the rate before saving. Enable Discounts to enter a line or invoice discount.',
+    urdu: 'آئٹم کے ساتھ گودام کا موجودہ اسٹاک، عام ریٹ اور بل کی تاریخ تک خرید و فروخت کا آخری دستیاب ریٹ دیکھیں۔ پارٹی منتخب کرنے پر اس کا آخری ریٹ بھی آئے گا۔ خرید سے کم ریٹ پر تنبیہ آئے گی۔ رعایت کے لیے ڈسکاؤنٹ منتخب کریں۔',
+  },
+  {
     question: 'Where can I check daily entries, Jama and Baki?',
-    answer: 'Open Reports → Cash statement, choose a cash or bank account if needed, and enter both dates. The cash book shows receipts on the right, payments on the left, and the opening and closing balances for each day shown.',
-    urdu: 'رپورٹس میں نقد روزنامچہ کھولیں، ضرورت ہو تو کھاتہ منتخب کریں اور دونوں تاریخیں درج کریں۔ رپورٹ میں وصولیاں دائیں، ادائیگیاں بائیں اور ہر دکھائے گئے دن کا سابقہ اور آخری بقایا شامل ہے۔',
+    answer: 'See today’s cash book on the dashboard. Open Reports → Cash statement and choose Today, Yesterday or a date range. Cash only combines the tills. Choose one account to see a single till or bank. Use Quick expense to add a payment line and press F6 to post it.',
+    urdu: 'آج کا روزنامچہ ڈیش بورڈ پر دیکھیں۔ رپورٹ میں آج، کل یا تاریخیں منتخب کریں۔ صرف نقد میں سب گلوں کی رقم شامل ہے۔ ایک گلے یا بینک کے لیے اس کا کھاتہ منتخب کریں۔ فوری خرچ درج کرنے کے بعد F6 دبائیں۔',
+  },
+  {
+    question: 'How do I enter an older cash book?',
+    answer: 'Set the date on an entry and select Use this date for new entries. It stays selected until you choose Today, change it or sign out. Enter starting cash once under Financial Transactions → Opening balances → Cash, on the Debit side. For a saved voucher, choose Open and add lines. A recovered draft only affects the books after you save it.',
+    urdu: 'پرانے روزنامچے کے لیے تاریخ لکھ کر نئی انٹریوں کے لیے وہی تاریخ منتخب کریں۔ یہ تاریخ تبدیل کرنے یا سائن آؤٹ تک رہے گی۔ ابتدائی نقد رقم صرف ایک بار اوپننگ بیلنس میں کیش کے نام درج کریں۔ پرانے واؤچر میں مزید لائنیں شامل کر سکتے ہیں۔ ڈرافٹ محفوظ کرنے کے بعد ہی کھاتے میں لگتا ہے۔',
   },
   {
     question: 'Can I look up a party or item by its Urdu name?',

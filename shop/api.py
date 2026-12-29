@@ -1,10 +1,10 @@
 """Same-origin desktop API. Every request reads or commits one PostgreSQL transaction."""
 
 import hmac
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from . import commands, queries, reports, security
-from .books import accounts, preview_opening
+from .books import accounts, preview_opening, valid_date
 from .db import (
     WORKSPACE_ID,
     add_event,
@@ -63,10 +63,79 @@ def bootstrap(conn, b, s):
         if user
         else [],
         "salesmanAccess": bool(user and queries.can_salesman(user)),
+        "finance": bool(user and security.financial(user)),
+        "drafts": bool(user and conn.execute("SELECT to_regclass('entry_draft') AS drafts").fetchone()["drafts"]),
     }
 
 
+def entry_draft(conn, user, kind, *change):
+    section = security.document_section(kind)
+    security.require(user, section, page=kind)
+    key = (user["id"], kind)
+    row = conn.execute("SELECT version,draft FROM entry_draft WHERE staff_id=%s AND kind=%s", key).fetchone()
+    if row:
+        action = "edit" if row["draft"].get("id") else "add"
+        if not security.allowed(user, section, action, page=kind):
+            if not change:
+                return None
+            raise PermissionError("You cannot change this draft.")
+    if not change:
+        return {"version": str(row["version"]), "draft": row["draft"]} if row else None
+    expected, draft = change
+    if (str(row["version"]) if row else None) != expected:
+        raise Conflict("This draft changed in another window. Reopen the entry to recover it.")
+    if draft is None:
+        conn.execute("DELETE FROM entry_draft WHERE staff_id=%s AND kind=%s", key)
+        return None
+    if not isinstance(draft, dict):
+        raise ValueError("Invalid transaction draft.")
+    security.require(user, section, "edit" if draft.get("id") else "add", page=kind)
+    version = uuid4()
+    conn.execute(
+        """INSERT INTO entry_draft VALUES (%s,%s,%s,%s) ON CONFLICT(staff_id,kind)
+           DO UPDATE SET version=excluded.version,draft=excluded.draft""", (*key, version, js(draft))
+    )
+    return str(version)
+
+
 def read(conn, b, u, op, args, *, network=None):
+    if op == "itemRates":
+        return queries.item_rates(conn, u, *args)
+    if op == "registerTotals":
+        day, editing = args
+        kinds = [k for k in ("receipt", "payment") if security.allowed(u, "financial", page=k)]
+        if not kinds:
+            raise PermissionError("Voucher access required.")
+        return {**dict.fromkeys(kinds, 0), **{
+            row["kind"]: row["total"] for row in conn.execute(
+                """SELECT kind,sum((posted->>'total')::numeric) AS total FROM document
+                   WHERE kind=ANY(%s) AND day=%s AND status='posted' AND id<>%s GROUP BY kind""",
+                (kinds, valid_date(day), editing or ""),
+            )
+        }}
+    if op == "entryDraft":
+        (kind,) = args
+        return entry_draft(conn, u, kind)
+    if op == "entryParty":
+        kind, party, date, editing = args
+        security.require(u, security.document_section(kind), page=kind)
+        day = valid_date(date)
+        if not party or not security.financial(u):
+            return None
+        balance = conn.execute(
+            """SELECT coalesce(sum(debit-credit),0) AS net FROM journal WHERE account=%s
+               AND (day IS NULL OR day<=%s) AND (document_id IS NULL OR document_id<>%s)""",
+            (party, day, editing or ""),
+        ).fetchone()["net"]
+        bills = []
+        if kind == "receipt":
+            prior = conn.execute("SELECT sequence FROM document WHERE id=%s AND kind='receipt'", (editing,)).fetchone() if editing else None
+            bills = [
+                {k: inv[k] for k in ("number","date","outstanding")}
+                for inv in queries.invoices(conn, party, day, before_sequence=prior["sequence"] if prior else None)
+                if inv["outstanding"] > 0
+            ]
+        return {"balance": balance, "bills": bills}
     if op == "list":
         return queries.master_list(conn, u, *args)
     if op == "lookup":
@@ -74,7 +143,10 @@ def read(conn, b, u, op, args, *, network=None):
     if op == "browse":
         return queries.browse(conn, u, *args)
     if op == "dashboard":
-        return queries.dashboard(conn, u, b, *args)
+        data = queries.dashboard(conn, u, b, *args)
+        if security.financial(u):
+            data["daily"] = reports.daily_summary(conn, masters(conn), queries.today())
+        return data
     if op == "previewOpening":
         (draft,) = args
         if not isinstance(draft, dict):
@@ -153,7 +225,12 @@ def read(conn, b, u, op, args, *, network=None):
 def write(conn, b, s, op, args, token):
     u = s["details"]
     if op == "saveDocument":
-        return commands.save_doc(conn, b, u, *args)
+        result = commands.save_doc(conn, b, u, *args)
+        if args[1].get("printNames"):
+            queries.add_print_names(conn, [result])
+        if args[1].get("draftVersion"):
+            entry_draft(conn, u, args[0], args[1]["draftVersion"], None)
+        return result
     if op == "cancelDocument":
         return commands.save_doc(conn, b, u, None, {"id": args[0], "expectedUpdatedAt": args[1]}, cancel=True)
     if op == "saveMaster":
@@ -195,7 +272,7 @@ def request(payload, token, *, network=None):
         raise TypeError("Invalid request.")
     cookie = None
     with connect() as conn:
-        mutating = op in WRITES or op in ("signIn", "signOut", "claimOwner")
+        mutating = op in WRITES or op in ("signIn", "signOut", "claimOwner", "saveDraft")
         if not mutating:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         b = business(conn, lock=mutating)
@@ -247,6 +324,8 @@ def request(payload, token, *, network=None):
             result, cookie = bootstrap(conn, b, None), ""
         elif not s:
             return {"error": "Your session ended. Sign in again."}, 401, None
+        elif op == "saveDraft":
+            result = entry_draft(conn, s["details"], *args)
         elif op == "touch":
             conn.execute(
                 "UPDATE sessions SET active_at=now() WHERE token_hash=%s", (security.token_hash(token),)

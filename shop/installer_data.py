@@ -88,6 +88,7 @@ def validate_new_client(conn):
            AND EXISTS (SELECT 1 FROM business JOIN staff ON staff.id = business.owner_id
                        WHERE staff.password_hash IS NULL AND staff.details->>'role' = 'Super Admin')
            AND NOT EXISTS (SELECT 1 FROM document)
+           AND NOT EXISTS (SELECT 1 FROM entry_draft)
            AND NOT EXISTS (SELECT 1 FROM journal)
            AND NOT EXISTS (SELECT 1 FROM movement)
            AND NOT EXISTS (SELECT 1 FROM event)

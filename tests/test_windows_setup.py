@@ -1,11 +1,35 @@
 """Exercise role provisioning in a temporary directory with all Windows operations mocked."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from app import configure_desktop_profile
 from shop import windows_setup as setup
+
+
+class DesktopProfileTests(unittest.TestCase):
+    def test_autofill_disabled_without_resetting_other_profile_or_printer_preferences(self):
+        profile = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = profile / "Default" / "Preferences"
+        path.parent.mkdir()
+        path.write_text(json.dumps({
+            "autofill": {"profile_enabled": True, "credit_card_enabled": True},
+            "credentials_enable_autofill_passwords": True,
+            "printing": {"print_preview_sticky_settings": {"appState": json.dumps({"version": 2, "copies": 2})}},
+        }), encoding="utf-8")
+        for _ in range(2):
+            configure_desktop_profile(profile)
+        prefs = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("credentials_enable_service", "credentials_enable_autofill_passwords", "credentials_enable_autosave"):
+            self.assertFalse(prefs[key])
+        self.assertFalse(prefs["autofill"]["profile_enabled"])
+        self.assertTrue(prefs["autofill"]["credit_card_enabled"])
+        settings = json.loads(prefs["printing"]["print_preview_sticky_settings"]["appState"])
+        self.assertFalse(settings["isHeaderFooterEnabled"])
+        self.assertEqual(settings["copies"], 2)
 
 
 class WindowsSetupTests(unittest.TestCase):

@@ -1,4 +1,14 @@
 .dashboard { padding-top: 21px; }
+.daily-book { margin-top: 15px; padding: 12px 16px; }
+.daily-book .card-header { flex-wrap: wrap; gap: 8px; }
+.daily-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.daily-columns dl { margin: 10px 0 0; font-size: 12.5px; }
+.daily-columns dl > div { display:flex; justify-content: space-between; flex-wrap:wrap; gap: 4px; padding: 4px 0; color:var(--muted); }
+.daily-columns dd { margin:0; font-weight:650; font-variant-numeric:tabular-nums; color:var(--ink); }
+.daily-columns .daily-total { border-top:1px solid var(--line); margin-top:4px; padding-top:7px; font-weight:650; color:var(--ink); }
+.daily-columns .daily-balance { flex-direction:column; border-radius:9px; background:#e6f6f1; color:#13634f; padding:9px 13px; margin-bottom:6px; }
+.daily-balance dd { font-size:clamp(17px,1.7vw,24px); color:#125542; overflow-wrap:anywhere; }
+@media (max-width: 840px) { .daily-columns {grid-template-columns:1fr; gap:6px;} }
 .dashboard-title { align-items: center; margin-bottom: 17px; }
 .dashboard-title p { margin-top: 4px; font-size: 12.5px; }
 .date-tag { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 7px; color: #53647d; background: #fff; white-space: nowrap; font-size: 12px; }

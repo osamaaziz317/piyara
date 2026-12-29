@@ -707,7 +707,7 @@ def rebuild_allocations(conn, parties):
                     continue
                 amount = line["total"] if kind == "receipt" else doc["balance"]
                 rest = apply(source, day, amount, field, [target] if target else invoices[party])
-                if rest and not target:
+                if rest and (not target or (kind == "receipt" and line.get("carryForward", True))):
                     credits[party].append([source, rest, field])
                 while invoices[party] and not invoices[party][0]["remaining"]:
                     invoices[party].popleft()

@@ -1,4 +1,5 @@
 import { salesmanAccountId } from "./demo-accounting.js";
+import { saveWithWarning } from "./entry-tools.js";
 import {
   bilingual, button, enterAdvance, errors, field, findMatch, icon, listTable,
   makePage, optionList, printRecord, recordHistory, textInput, urdu
@@ -323,6 +324,7 @@ export function renderMaster(kind, ui) {
     const view = mode === "view";
     const title = view ? record.name : mode === "edit" ? `Edit ${def.singular}` : `Add ${def.singular}`;
     const content = document.createElement(view ? "div" : "form");
+    if (!view) content.autocomplete = "off";
     content.className = view ? "entry-detail" : "entry-editor";
     const attributes = view ? visibleAttributes(record) : controlsFor(ui, kind, record ?? {});
     if (view) {
@@ -411,7 +413,7 @@ export function renderMaster(kind, ui) {
       values.active = values.active === "true";
       if (record) Object.assign(values, {id: record.id, expectedUpdatedAt: record.updatedAt ?? null});
       try {
-        await ui.demo.saveMaster(kind, values);
+        if (!await saveWithWarning(ui, data => ui.demo.saveMaster(kind, data), values)) return;
         ui.setDirty?.(false);
         modal.close();
         table.render();

@@ -30,7 +30,7 @@ Generate the starting books in a new output directory. The generator starts a di
 py -3.12 -m venv .venv-release
 .\.venv-release\Scripts\python -m pip install -r installer\requirements-windows.txt
 .\.venv-release\Scripts\python -m installer.clean_seed --pg-bin C:\release-inputs\pgsql\bin build\client-seed
-.\.venv-release\Scripts\python installer\build_setup.py --version 1.2.1 `
+.\.venv-release\Scripts\python installer\build_setup.py --version 1.3.0 `
   --license-config C:\release-inputs\fm-license.json `
   --postgres C:\release-inputs\pgsql `
   --chromium C:\release-inputs\chrome-win `

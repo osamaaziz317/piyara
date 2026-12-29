@@ -118,6 +118,14 @@ export function formatGroupedNumber(value) {
   return `${integer}${match[2] ? `.${match[2]}` : ''}`;
 }
 
+export function reportDay(offset = 0) {
+  const day = new Date(today() + 'T00:00:00Z');
+  day.setUTCDate(day.getUTCDate() + offset);
+  return day.toISOString().slice(0, 10);
+}
+
+export const dayButtons = '<div class="day-buttons"><button type="button" class="btn btn-secondary" data-day="0">Today</button><button type="button" class="btn btn-secondary" data-day="-1">Yesterday</button></div>';
+
 export function today() {
   const formatter = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Karachi', year: 'numeric', month:'2-digit', day:'2-digit'});
   const parts = Object.fromEntries(formatter.formatToParts(new Date()).map(({type, value}) => [type, value]));

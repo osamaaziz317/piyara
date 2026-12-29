@@ -55,7 +55,8 @@ export function optionList(rows, selected, ui, placeholder = "Select an option")
 }
 
 export function textInput(name, value, ui, extra = "") {
-  return `<input name="${name}" value="${ui.escape(value ?? "")}" ${extra}>`;
+  const autocomplete = extra.includes("autocomplete=") ? "" : 'autocomplete="off"';
+  return `<input name="${name}" value="${ui.escape(value ?? "")}" ${autocomplete} ${extra}>`;
 }
 
 export function icon(ui, name, size = 17) {
@@ -354,13 +355,31 @@ export function setupPicker(ui, {
   render(true);
 }
 
-export function printRecord(markup) {
-  const existing = document.getElementById("entry-print");
-  existing?.remove();
+export async function printRecord(markup) {
+  document.getElementById("entry-print")?.remove();
   const print = document.createElement("article");
   print.id = "entry-print";
   print.innerHTML = markup;
   document.body.append(print);
-  window.addEventListener("afterprint", () => print.remove(), { once: true });
-  window.print();
+  const receipt = print.querySelector(".entry-print-counter-thermal");
+  if (receipt) {
+    const logo = receipt.querySelector("img");
+    if (logo && !logo.complete) await logo.decode().catch(() => {});
+    if (document.fonts.status === "loading") await document.fonts.ready;
+    if (!print.isConnected) return;
+    // Print at the measured roll length. Allow one CSS pixel for printer rounding.
+    const height = Math.ceil(receipt.getBoundingClientRect().height + 1);
+    const size = document.createElement("style");
+    size.textContent = `@page { size: 80mm ${height}px; margin: 0; }`;
+    print.append(size);
+  }
+  const cleanup = () => print.remove();
+  window.addEventListener("afterprint", cleanup, { once: true });
+  try {
+    window.print();
+  } catch (error) {
+    window.removeEventListener("afterprint", cleanup);
+    cleanup();
+    throw error;
+  }
 }

@@ -44,7 +44,7 @@ Source: "{#Payload}\app\*"; DestDir: "{app}\app"; Flags: ignoreversion recursesu
 Source: "{#Payload}\maintenance\*"; DestDir: "{app}\maintenance"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Payload}\lan\*"; DestDir: "{app}\lan"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: IsMainServer
 Source: "{#Payload}\postgres\*"; DestDir: "{app}\postgres"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: UsesLocalDatabase
-Source: "{#Payload}\browser\*"; DestDir: "{app}\browser"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#Payload}\browser\*"; DestDir: "{app}\browser"; Excludes: "*.log"; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
 Source: "{#Payload}\seed\shop-starting-data.dump"; DestDir: "{tmp}\fm-seed"; Flags: deleteafterinstall; Check: UsesLocalDatabase
 Source: "{#Payload}\seed\seed-manifest.json"; DestDir: "{tmp}\fm-seed"; Flags: deleteafterinstall; Check: UsesLocalDatabase
@@ -139,8 +139,8 @@ begin
     'Setup saves a recovery copy of the previous business on this PC.',
     True, False);
   BooksPage.Add('Start fresh for a new client');
-  BooksPage.Add('Keep the current business and update FM Solutions');
-  BooksPage.SelectedValueIndex := -1;
+  BooksPage.Add('Update FM Solutions - Keep the current business and all entries');
+  BooksPage.SelectedValueIndex := 1;
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -159,6 +159,10 @@ begin
       MsgBox('Choose a new client or keep the current business.', mbInformation, MB_OK);
       Result := False;
     end;
+  if Assigned(BooksPage) then
+    if (CurPageID = BooksPage.ID) and (BooksPage.SelectedValueIndex = 0) then
+      Result := MsgBox('Start a NEW business with empty books? Choose No and select Update to continue using the current business.',
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
 end;
 #endif
 
@@ -294,6 +298,17 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+#ifndef DatabaseRepair
+  if CurPageID = wpReady then begin
+    if FileExists(ExpandConstant('{commonappdata}\FM Solutions\installation.json')) or
+       FileExists(ExpandConstant('{commonappdata}\FM Solutions\role.txt')) then begin
+      WizardForm.NextButton.Caption := '&Update';
+      if Assigned(BooksPage) then
+        if UsesLocalDatabase() and (BooksPage.SelectedValueIndex = 0) then
+          WizardForm.NextButton.Caption := 'Start &fresh';
+    end;
+  end;
+#endif
   if (CurPageID = wpFinished) and not DatabaseReady then
     WizardForm.FinishedLabel.Caption := 'FM Solutions setup is incomplete.' + #13#10 +
       DatabaseError + #13#10 + 'Click Finish to close Setup.';

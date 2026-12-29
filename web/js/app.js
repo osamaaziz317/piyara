@@ -82,7 +82,8 @@ const groups = [
 const rootDefaults = {accounting: 'accounting.ledger', reports: 'reports.financial', setup: 'setup.profile'};
 const categories = new Map(groups.map(group => [group.id, group]));
 const app = document.querySelector('#application');
-const version = '1.2.1';
+const version = '1.3.0';
+const tabs = new Map();
 const desktop = window.fmDesktop || {};
 const isClient = desktop.role === 'client';
 const isServer = desktop.role === 'server';
@@ -158,6 +159,7 @@ function clearWorkspace() {
   shell = null;
   activePopup = null;
   activeSection = null;
+  tabs.clear();
   expanded.clear();
   document.querySelector('#toasts').replaceChildren();
 }
@@ -175,11 +177,11 @@ function renderLogin() {
       <section class="login-form-side" aria-labelledby="login-heading">
         <h1 id="login-heading">Sign in</h1>
         <p>Select your business and enter your credentials.</p>
-        <form class="login-form">
+        <form autocomplete="off" class="login-form">
           <label class="field"><span>Business</span><select name="business" required>${clients.map(client => `<option value="${escape(client.id)}">${escape(client.name)}</option>`).join('')}</select></label>
-          <label class="field"><span>Username</span><input name="username" autocomplete="username" required maxlength="80" placeholder="Enter username"></label>
+          <label class="field"><span>Username</span><input name="username" autocomplete="off" required maxlength="80" placeholder="Enter username"></label>
           <div class="field"><label for="login-password">Password</label><div class="password-field">
-            <input id="login-password" name="password" type="password" autocomplete="current-password" required placeholder="Enter password">
+            <input id="login-password" name="password" type="password" autocomplete="off" required placeholder="Enter password">
             <button class="btn btn-ghost btn-icon" data-password type="button" aria-label="Show password" aria-pressed="false">${icon('eye', 18)}</button>
           </div></div>
           <div class="login-options"><label class="field-check"><input name="remember" type="checkbox"> Remember username</label>
@@ -346,10 +348,16 @@ function renderShell(initialRoute = 'dashboard') {
         <span>${icon('clock',13)} <time data-clock></time> PKT</span>
         <span><span data-network-label></span> <b aria-hidden="true">·</b> v${version}</span>
       </div>
+      <nav class="work-tabs no-print" aria-label="Open pages" hidden></nav>
       </header>
       <main id="workspace-content" aria-label="Workspace"></main>
     </div>`);
   app.replaceChildren(shell);
+  shell.querySelector('.work-tabs').addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (button?.dataset.open) go(button.dataset.open);
+    if (button?.dataset.close) closeSection(tabs.get(button.dataset.close));
+  });
   shell.querySelector('.side-navigation').addEventListener('click', event => {
     const trigger = event.target.closest('[data-toggle], [data-nav]');
     if (!trigger) return;
@@ -442,20 +450,43 @@ function syncNavigation(route) {
 }
 
 function updateUnsavedStatus() {
-  shell.querySelector('[data-unsaved]').hidden = !activeSection?.dirty;
+  if (!shell) return;
+  shell.querySelector('[data-unsaved]').hidden = ![...tabs.values()].some(tab => tab.dirty);
+  const bar = shell.querySelector('.work-tabs');
+  bar.hidden = tabs.size < 2;
+  bar.innerHTML = [...tabs.values()].map(({route, dirty}) => `
+    <span class="work-tab ${route === activeSection?.route ? 'selected' : ''}">
+      <button type="button" data-open="${escape(route)}" ${route === activeSection?.route ? 'aria-current="page"' : ''}>
+        ${routeIcon(route,14)}${escape(label(route))}${dirty ? ' •' : ''}
+      </button>
+      ${route === 'dashboard' ? '' : `<button type="button" aria-label="Close ${escape(label(route))}" data-close="${escape(route)}">×</button>`}
+    </span>`).join('');
+  bar.querySelector('.selected')?.scrollIntoView({block:'nearest', inline:'nearest'});
 }
 
 function createSection(route, params = {}) {
-  const section = {route, params, actions: {}, node: null, dirty: false, lastFocus: null};
+  const section = {route, params, actions: {}, node: null, dirty: false, lastFocus: null, revision:demo.revision()};
   const ui = {
     go, params, demo, toast, confirm, icon, escape, date, today, modal,
     money: formattedMoney,
     sectionHeadingIcon: `<span class="section-heading-icon">${routeIcon(route, 22)}</span>`,
     refresh: () => refreshSection(section),
+    canRestore: () => canLeaveSection(),
+    afterRestore: () => {
+      tabs.clear();
+      go('dashboard');
+    },
+    returnToLedger: () => {
+      if (activeSection !== section || !tabs.has('accounting.ledger')) return false;
+      tabs.delete(route);
+      go('accounting.ledger');
+      return true;
+    },
     setActions: actions => { section.actions = actions; },
     setDirty: dirty => {
+      if (section.dirty === Boolean(dirty)) return;
       section.dirty = Boolean(dirty);
-      if (activeSection === section) updateUnsavedStatus();
+      if (tabs.get(route) === section) updateUnsavedStatus();
     }
   };
   try {
@@ -472,9 +503,9 @@ function createSection(route, params = {}) {
   return section;
 }
 
-function canLeaveSection() {
-  if (!activeSection?.dirty) return true;
-  toast(`Save your changes in ${label(activeSection.route)} before leaving or refreshing the section.`, 'info');
+function canLeaveSection(section = [...tabs.values()].find(tab => tab.dirty)) {
+  if (!section?.dirty) return true;
+  toast(`Save or discard changes in ${label(section.route)} first.`, 'info');
   return false;
 }
 
@@ -486,18 +517,31 @@ async function go(request, params, reload = false) {
     return;
   }
   const previous = activeSection;
-  const sameRoute = previous?.route === route;
-  const differentParams = params && (params.fresh || JSON.stringify(params) !== JSON.stringify(previous?.params));
-  if (!sameRoute || reload || differentParams) {
-    if (!canLeaveSection()) return;
+  const tab = tabs.get(route);
+  const changed = tab && tab.revision !== demo.revision();
+  const differentParams = params && (params.fresh || params.id || JSON.stringify(params) !== JSON.stringify(tab?.params));
+  if (tab?.dirty && params?.fresh && !params.id && !params.expense) {
+    toast(`Your unfinished ${label(route)} is still open. Use F3 to start a new entry.`, 'info');
+    return go(route);
+  }
+  const replace = !tab || reload || differentParams || route === 'dashboard' ||
+    (changed && !tab.dirty && !tab.actions.preserveEntry && !(route === 'accounting.ledger' && tab.params.id) && !route.startsWith('reports.'));
+  if (replace || previous !== tab) {
+    if (replace && tab && !canLeaveSection(tab)) return;
     const group = groupId(route);
     if (previous && groupId(previous.route) !== group) {
       for (const id of expanded) if (id !== group) toggleGroup(id, false);
     }
     document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
-    activeSection = createSection(route, params ?? (sameRoute ? previous.params : undefined));
+    if (previous) previous.scroll = window.scrollY;
+    activeSection = replace ? createSection(route, params ?? tab?.params) : tab;
+    tabs.set(route, activeSection);
     shell.querySelector('#workspace-content').replaceChildren(activeSection.node);
-    window.scrollTo(0, 0);
+    if (!replace && changed) {
+      tab.node.dispatchEvent(new Event('fm:sync'));
+      tab.revision = demo.revision();
+    }
+    window.scrollTo(0, activeSection.scroll || 0);
   }
   if (route.includes('.')) toggleGroup(groupId(route), true);
   document.title = `FM Solutions | ${label(route)}`;
@@ -519,8 +563,11 @@ function refreshSection(section) {
   if (section && section === activeSection) return go(section.route, section.params, true);
 }
 
-function closeSection() {
-  if (activeSection && activeSection.route !== 'dashboard') return go('dashboard');
+function closeSection(section = activeSection) {
+  if (!section || section.route === 'dashboard' || !canLeaveSection(section)) return;
+  tabs.delete(section.route);
+  if (section === activeSection) return go([...tabs.keys()].at(-1) || 'dashboard');
+  updateUnsavedStatus();
 }
 
 async function signOut() {
@@ -531,7 +578,7 @@ async function signOut() {
 
 function openPasswordChange() {
   const content = element('form', 'password-change-form', `
-    <label class="field"><span>Current password</span><input name="currentPassword" type="password" autocomplete="current-password" required autofocus></label>
+    <label class="field"><span>Current password</span><input name="currentPassword" type="password" autocomplete="off" required autofocus></label>
     <label class="field"><span>New password</span><input name="newPassword" type="password" autocomplete="new-password" minlength="${MIN_PASSWORD_LENGTH}" maxlength="${MAX_PASSWORD_LENGTH * 2}" required>
       <small>Use at least ${MIN_PASSWORD_LENGTH} characters.</small></label>
     <label class="field"><span>Confirm new password</span><input name="confirmPassword" type="password" autocomplete="new-password" maxlength="${MAX_PASSWORD_LENGTH * 2}" required></label>
@@ -829,7 +876,7 @@ for (const name of ['pointerdown', 'keydown']) {
   }, {passive: true});
 }
 window.addEventListener('beforeunload', event => {
-  if (!activeSection?.dirty) return;
+  if (![...tabs.values()].some(tab => tab.dirty)) return;
   event.preventDefault();
   event.returnValue = '';
 });
@@ -849,7 +896,7 @@ function renderFirstOwner(claim) {
       ${mark()}
       <h1>Set your shop owner password</h1>
       <p>Choose an owner password to open your books and enter your business details.</p>
-      <form class="login-form">
+      <form autocomplete="off" class="login-form">
         <label class="field">Owner password<input required type="password" name="password" minlength="8" maxlength="256" autocomplete="new-password"></label>
         <label class="field">Confirm password<input required type="password" name="confirm" autocomplete="new-password"></label>
         <p class="inline-error" role="alert"></p>
@@ -908,9 +955,9 @@ function showRestrictedAccess({state, portal_url: suggestedPortalUrl}) {
       <p>${instructions}</p>
       ${isClient ? '<button type="button" class="link-button" data-change-server>Change server</button>' : ''}
       ${activating || moving ? `
-        <form class="login-form">
+        <form autocomplete="off" class="login-form">
           <label class="field">Developer portal URL
-            <input name="portalUrl" type="url" required maxlength="2048" autocomplete="url" spellcheck="false" placeholder="https://licenses.example.com">
+            <input name="portalUrl" type="url" required maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://licenses.example.com">
           </label>
           <label class="field">Activation code
             <input name="code" required maxlength="128" autocomplete="off" spellcheck="false">
@@ -1028,6 +1075,7 @@ function refreshSharedData() {
     // Update totals and recent transactions without closing a search or password dialog.
     const period = section.node.querySelector('.chart-period')?.value;
     activeSection = createSection('dashboard');
+    tabs.set('dashboard', activeSection);
     section.node.replaceWith(activeSection.node);
     const select = activeSection.node.querySelector('.chart-period');
     if (select && period) {
@@ -1079,7 +1127,9 @@ async function refreshDesktop() {
     const reconnected = disconnected?.dialog.open;
     disconnected?.dialog.close();
     syncNetworkLabel();
-    if ((changed || reconnected) && (isClient || isServer)) refreshSharedData();
+    const newDay = activeSection?.route === 'dashboard' && activeSection.node.dataset.calendarDay &&
+      activeSection.node.dataset.calendarDay !== today();
+    if (newDay || ((changed || reconnected) && (isClient || isServer))) refreshSharedData();
   } else disconnected?.dialog.close();
 }
 

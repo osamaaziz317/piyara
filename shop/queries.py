@@ -11,6 +11,39 @@ def today():
     return datetime.now(ZoneInfo("Asia/Karachi")).date().isoformat()
 
 
+def item_rates(conn, user, kind, items, party, warehouse, day, editing):
+    if kind not in ("sale", "counter", "purchase") or not allowed(user, "inventory", page=kind):
+        raise PermissionError("Invoice access required.")
+    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+        raise ValueError("Select invoice items.")
+    kinds = [k for k in ("purchase", "sale", "counter") if allowed(user, "inventory", page=k)]
+    result = {item: {"stock": 0} for item in items}
+    for row in conn.execute(
+        """SELECT item,sum(quantity) AS stock FROM movement
+           WHERE item=ANY(%s) AND warehouse=%s AND NOT damaged GROUP BY item""", (items, warehouse)
+    ):
+        result[row["item"]]["stock"] = row["stock"]
+    # A backdated edit must not use later invoices as its rate history.
+    for row in conn.execute(
+        """WITH candidates AS (
+             SELECT l.details->>'itemId' AS item, l.details->'rate' AS rate,
+                    d.day, d.sequence, l.position, d.kind='purchase' AS purchase,
+                    d.source->>'partyId' AS party
+             FROM document_line l JOIN document d ON d.id=l.document_id
+             WHERE l.details->>'itemId'=ANY(%s) AND d.kind=ANY(%s) AND d.status='posted'
+               AND d.id<>%s AND (d.day<%s OR (d.day=%s AND d.sequence <
+                   coalesce((SELECT sequence FROM document WHERE id=%s),9223372036854775807)))
+           )
+           SELECT DISTINCT ON (item,category) item, category, rate, day::text AS date FROM (
+             SELECT *, CASE WHEN purchase THEN 'purchase' ELSE 'sale' END AS category FROM candidates
+             UNION ALL SELECT *, 'party' FROM candidates WHERE party=%s AND purchase=%s
+           ) rates ORDER BY item,category,day DESC,sequence DESC,position DESC""",
+        (items, kinds, editing or "", valid_date(day), day, editing, party or None, kind == "purchase"),
+    ):
+        result[row["item"]][row["category"]] = {"rate": row["rate"], "date": row["date"]}
+    return result
+
+
 def options(rows):
     return sorted(
         ({k: r.get(k, "") for k in ("id", "code", "name", "urdu")} for r in rows),
@@ -38,14 +71,19 @@ def stocks(conn, wh=None):
     return {(r["item"], r["damaged"]): r for r in rows}
 
 
-def invoices(conn, party=None, asof=None):
+def invoices(conn, party=None, asof=None, *, before_sequence=None):
     until = asof or today()
     rows = conn.execute(
         """SELECT d.posted,coalesce(a.paid,0) paid,coalesce(a.returned,0) returned
-      FROM document d LEFT JOIN LATERAL (SELECT sum(paid) paid,sum(returned) returned FROM allocation WHERE invoice_id=d.id AND day<=%s) a ON TRUE
+      FROM document d LEFT JOIN LATERAL (
+        SELECT sum(a.paid) paid,sum(a.returned) returned FROM allocation a
+        WHERE a.invoice_id=d.id AND a.day<=%s AND (%s::bigint IS NULL OR a.day<%s OR
+          EXISTS (SELECT 1 FROM document src WHERE src.id=a.source_id AND src.sequence<%s))
+      ) a ON TRUE
       WHERE d.kind IN ('sale','counter') AND d.status='posted' AND d.day<=%s AND (d.source->>'partyId') IS NOT NULL
+      AND (%s::bigint IS NULL OR d.day<%s OR d.sequence<%s)
       AND (%s::text IS NULL OR d.source->>'partyId'=%s) ORDER BY day,sequence""",
-        (until, until, party, party),
+        (until, before_sequence, until, before_sequence, until, before_sequence, until, before_sequence, party, party),
     )
     result = []
     for r in rows:
@@ -336,6 +374,30 @@ def document_kinds(user):
     return [kind for kind in TITLES if allowed(user, document_section(kind), page=kind)]
 
 
+def add_print_names(conn, documents):
+    """Resolve just the names used by the visible bills in one indexed lookup."""
+    fields = ("itemId", "warehouseId", "cashId", "methodId", "accountId", "partyId",
+              "debitId", "creditId", "fromId", "toId")
+    references = []
+    for doc in documents:
+        lines = [doc, *doc.get("lines", []), *doc.get("voucherLines", [])]
+        references.append({line[k] for line in lines for k in fields if line.get(k)})
+    ids = set().union(*references)
+    if not ids:
+        return
+    ids.update([v.removeprefix("@salesman:") for v in ids if v.startswith("@salesman:")])
+    labels = {}
+    for row in conn.execute(
+        """SELECT kind,id,details->>'name' AS name,details->>'urdu' AS urdu
+           FROM master WHERE kind=ANY(%s) AND id=ANY(%s)""",
+        (["items", "warehouses", "cash", "banks", "parties", "methods", "salesmen"], list(ids)),
+    ):
+        key = "@salesman:" + row["id"] if row["kind"] == "salesmen" else row["id"]
+        labels[key] = {"name": row["name"], "urdu": row["urdu"]}
+    for doc, keys in zip(documents, references):
+        doc["printNames"] = {key: labels[key] for key in keys if key in labels}
+
+
 def browse(conn, user, query):
     kinds = [kind for kind in document_kinds(user) if not query.get("kind") or query["kind"] == kind]
     if len(kinds) == 1:
@@ -344,6 +406,8 @@ def browse(conn, user, query):
     else:
         clauses = ["kind=ANY(%s)"]
         args = [kinds]
+    if query.get("postedOnly"):
+        clauses.append("status='posted'")
     for key, col in [("from", "day>="), ("to", "day<="), ("id", "id="), ("number", "lower(number)=lower(")]:
         if query.get(key):
             clauses.append(col + "%s" + (")" if key == "number" else ""))
@@ -352,6 +416,12 @@ def browse(conn, user, query):
         clauses.append("lower(search_text) LIKE lower(%s) ESCAPE '!'")
         args.append("%" + word.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%")
     where = " AND ".join(clauses)
+    if query.get("id") or query.get("number"):
+        row = conn.execute("SELECT posted FROM document WHERE " + where, args).fetchone()
+        documents = [visible(row["posted"], user)] if row else []
+        if query.get("printNames"):
+            add_print_names(conn, documents)
+        return {"total": len(documents), "rows": documents}
     count = conn.execute("SELECT count(*) n FROM document WHERE " + where, args).fetchone()["n"]
     size = max(1, min(int(query.get("size", 20)), 100))
     offset = min(max(0, int(query.get("page", 0))), max(0, (count - 1) // size)) * size
@@ -364,7 +434,10 @@ def browse(conn, user, query):
         "SELECT posted FROM document WHERE " + where + " ORDER BY " + order + " LIMIT %s OFFSET %s",
         (*args, size, offset),
     )
-    return {"total": count, "rows": [visible(r["posted"], user) for r in rows]}
+    documents = [visible(r["posted"], user) for r in rows]
+    if query.get("printNames"):
+        add_print_names(conn, documents)
+    return {"total": count, "rows": documents}
 
 
 def month_start(base, offset):

@@ -115,14 +115,14 @@ function renderProfile(ui) {
   const profile = ui.demo.profile();
   const originalLogo = /^data:image\/(png|jpeg|webp);base64,/i.test(profile.logo ?? '') ? profile.logo : '';
   let logo = originalLogo;
-  page.insertAdjacentHTML('beforeend', `<form class="sp-stack sp-setup-form">
+  page.insertAdjacentHTML('beforeend', `<form autocomplete="off" class="sp-stack sp-setup-form">
     ${formPanel('Business details', `<div class="form-grid sp-form-grid">
-      ${textField(ui, 'name', 'Business name', profile.name, 'required maxlength="100" autocomplete="organization"')}
+      ${textField(ui, 'name', 'Business name', profile.name, 'required maxlength="100" autocomplete="off"')}
       ${textField(ui, 'urdu', 'Business name in Urdu', profile.urdu, 'dir="rtl" lang="ur" maxlength="100"')}
-      ${textField(ui, 'owner', 'Owner name', profile.owner, 'required maxlength="100" autocomplete="name"')}
-      ${textField(ui, 'phone', 'Phone number', profile.phone, 'type="tel" maxlength="40" autocomplete="tel"')}
-      ${textField(ui, 'country', 'Country', profile.country, 'required maxlength="60" autocomplete="country-name"')}
-      ${textField(ui, 'city', 'City', profile.city, 'maxlength="60" autocomplete="address-level2"')}
+      ${textField(ui, 'owner', 'Owner name', profile.owner, 'required maxlength="100" autocomplete="off"')}
+      ${textField(ui, 'phone', 'Phone number', profile.phone, 'type="tel" maxlength="40" autocomplete="off"')}
+      ${textField(ui, 'country', 'Country', profile.country, 'required maxlength="60" autocomplete="off"')}
+      ${textField(ui, 'city', 'City', profile.city, 'maxlength="60" autocomplete="off"')}
       <label class="field sp-field-wide"><span>Business address</span><textarea name="address" rows="2" maxlength="360" dir="auto">${ui.escape(profile.address)}</textarea></label>
       ${textField(ui, 'financialYear', 'Financial year', profile.financialYear, 'required maxlength="9" placeholder="2026–2027" pattern="[0-9]{4}(?:-|–)[0-9]{4}" title="Enter a range such as 2026–2027"')}
       <div class="sp-profile-id"><span>Client identification</span><strong class="sp-code">${ui.escape(profile.id)}</strong></div>
@@ -204,7 +204,7 @@ function renderSettings(ui) {
   const page = secondaryPage(ui, 'Business settings', 'Set stock controls, invoice defaults and document numbering for this business.');
   const settings = ui.demo.settings();
   const prices = [['item', 'Use item rate'], ['manual', 'Enter manually']];
-  page.insertAdjacentHTML('beforeend', `<form class="sp-stack sp-setup-form">
+  page.insertAdjacentHTML('beforeend', `<form autocomplete="off" class="sp-stack sp-setup-form">
     ${formPanel('Inventory', `<div class="form-grid sp-form-grid">
       ${selectField(ui, 'stockValuation', 'Stock valuation method', [['weightedAverage', 'Weighted average'], ['fifo', 'First in, first out (FIFO)']], settings.stockValuation)}
       ${selectField(ui, 'breakageTreatment', 'Breakage accounting', [['separate', 'Separate damaged stock'], ['expense', 'Expense damaged stock']], settings.breakageTreatment)}
@@ -291,6 +291,7 @@ function bindDialogSave(form) {
 
 function editUser(ui, user) {
   const content = document.createElement('form');
+  content.autocomplete = 'off';
   content.className = 'sp-stack sp-user-form';
   const self = user && user.id === ui.demo.session()?.userId;
   const passwordField = self
@@ -490,7 +491,7 @@ function renderSecurity(ui) {
   const logins = ui.demo.loginHistory();
   const audit = ui.demo.audit();
   page.insertAdjacentHTML('beforeend', `
-    <form class="sp-stack sp-setup-form">
+    <form autocomplete="off" class="sp-stack sp-setup-form">
       ${formPanel('Access controls', `<div class="form-grid sp-form-grid">
         <label class="field"><span>Idle timeout (minutes)</span><input name="sessionTimeout" type="number" min="0" max="1440" step="1" value="${ui.escape(settings.sessionTimeout)}" required><small>Enter 0 to keep the session active until sign-out.</small></label>
         <div>${checkbox('hideSetup', 'Hide Setup from clerks', settings.hideSetup, 'Setup is available to administrators.')}</div>
@@ -644,7 +645,7 @@ function renderBackups(ui) {
       ${formPanel('Create a backup', `<div class="sp-stack"><p class="muted">The backup includes this client’s saved master data, transactions and settings.</p><div><button class="btn btn-primary" type="button" data-backup-download>${ui.icon('download')} Download backup</button></div></div>`)}
       ${client ? '' : formPanel('Restore from a file', `<div class="sp-stack"><p class="muted">Restoring replaces this client’s current workspace.</p><label class="field"><span>Backup file</span><input type="file" name="backup" accept=".json,application/json"></label><div><button class="btn btn-secondary" type="button" data-backup-restore disabled>Restore backup</button></div><p class="inline-error" data-restore-error role="alert" hidden></p></div>`)}
     </div>
-    <form class="sp-stack sp-setup-form">
+    <form autocomplete="off" class="sp-stack sp-setup-form">
       ${formPanel('Additional backup schedule', `<div class="form-grid sp-form-grid">
         ${selectField(ui, 'backupSchedule', 'Frequency', [['off', 'Off'], ['daily', 'Daily'], ['weekly', 'Weekly']], settings.backupSchedule ?? 'off')}
         ${textField(ui, 'backupTime', 'Time (Pakistan)', settings.backupTime ?? '18:00', 'type="time" required')}
@@ -685,8 +686,10 @@ function renderBackups(ui) {
       if (typeof name !== 'string') throw new Error('Choose a valid FM Solutions JSON backup.');
       const prompt = `Replace the books of “${ui.demo.profile().name}” with the backup of “${name}”? Current users and passwords will be kept.`;
       if (!(await ui.confirm(prompt, { title: 'Restore backup', confirmLabel: 'Restore', danger: true }))) return;
+      if (!ui.canRestore()) return;
       await ui.demo.restore(data);
-      complete(ui, 'Workspace restored from backup.');
+      ui.afterRestore();
+      ui.toast('Workspace restored from backup.');
     } catch (failure) {
       error.textContent = failure.message;
       error.hidden = false;
@@ -716,9 +719,9 @@ function setupLocked(ui) {
 
 function renderUnlock(ui, unlock) {
   const page = secondaryPage(ui, 'Setup locked', 'Enter your administrator password to open business settings.');
-  page.insertAdjacentHTML('beforeend', `<form class="card sp-stack sp-lock-card">
+  page.insertAdjacentHTML('beforeend', `<form autocomplete="off" class="card sp-stack sp-lock-card">
     <span class="sp-lock-icon">${ui.icon('lock', 24)}</span>
-    ${textField(ui, 'password', 'Password', '', 'type="password" required autocomplete="current-password"')}
+    ${textField(ui, 'password', 'Password', '', 'type="password" required autocomplete="off"')}
     ${saveBar('Unlock Setup')}
   </form>`);
   const form = page.querySelector('form');
