@@ -25,7 +25,7 @@ from .db import WORKSPACE_ID, check_schema, initialize, migrations, open_databas
 from .installer_data import dump, file_digest, postgres_console, restore, validate_seed
 from .windows_desktop import close_desktop
 
-SERVICE = "FMSolutionsPostgreSQL18"
+SERVICE = "FMSolutionsDemoPostgreSQL18"
 DATABASE = "fm_solutions"
 APP_ROLE = "fm_solutions_shop"
 ADMIN_ROLE = "fm_solutions_setup"
@@ -36,7 +36,7 @@ def installation_dir():
     path = ctypes.create_unicode_buffer(260)
     if ctypes.windll.shell32.SHGetFolderPathW(None, 0x23, None, 0, path):
         raise OSError("Windows ProgramData could not be located.")
-    return Path(path.value) / "FM Solutions"
+    return Path(path.value) / "FM Solutions Demo"
 
 
 def describe_security(descriptor):
@@ -69,7 +69,7 @@ def secure_root(path):
         kernel.LocalFree(descriptor)
 
     if path.stat(follow_symlinks=False).st_file_attributes & 0x400:
-        raise ValueError("The FM Solutions data directory is a Windows reparse point.")
+        raise ValueError("The FM Solutions Demo data directory is a Windows reparse point.")
     size = wintypes.DWORD()
     api.GetFileSecurityW(str(path), 5, None, 0, ctypes.byref(size))
     if not size.value:
@@ -80,7 +80,7 @@ def secure_root(path):
     owner, _, dacl = describe_security(current).partition("D:")
     if (owner not in ("O:BA", "O:SY") or not dacl.startswith("P")
             or set(re.findall(r"\([^()]+\)", dacl)) != set(re.findall(r"\([^()]+\)", expected_dacl))):
-        raise ValueError("The FM Solutions data directory permissions could not be verified.")
+        raise ValueError("The FM Solutions Demo data directory permissions could not be verified.")
 
 
 def interactive_user_sid():
@@ -203,7 +203,7 @@ class Installation:
         self.image = subprocess.list2cmdline(
             [str(self.bin / "pg_ctl.exe"), "runservice", "-N", SERVICE, "-D", str(self.data), "-w"]
         )
-        self.service_host = self.bin / "FM Solutions PostgreSQL Service.exe"
+        self.service_host = self.bin / "FM Solutions Demo PostgreSQL Service.exe"
         self.service_host_image = subprocess.list2cmdline([str(self.service_host)])
 
     def save_state(self):
@@ -220,7 +220,7 @@ class Installation:
             return None
         if (not self.state or image.casefold() not in (self.image.casefold(), self.service_host_image.casefold())
                 or account.casefold() != "nt authority\\localservice"):
-            raise ValueError("Windows has a conflicting FM Solutions service. Check the existing installation.")
+            raise ValueError("Windows has a conflicting FM Solutions Demo service. Check the existing installation.")
         return image
 
     def stop(self):
@@ -230,10 +230,10 @@ class Installation:
                 if service_status() == 1:
                     return
                 time.sleep(1)
-            raise TimeoutError("The FM Solutions database service did not stop.")
+            raise TimeoutError("The FM Solutions Demo database service did not stop.")
 
     def prepare(self):
-        close_desktop(self.app_path / "app" / "FM Solutions.exe")
+        close_desktop(self.app_path / "app" / "FM Solutions Demo.exe")
         if not self.state:
             return
         self.stop()
@@ -300,7 +300,7 @@ class Installation:
         image = self.service_host_image if self.service_host.is_file() else self.image
         if not registered:
             command(self.sc, "create", SERVICE, "binPath=", image, "start=", "auto",
-                    "obj=", r"NT AUTHORITY\LocalService", "DisplayName=", "FM Solutions PostgreSQL 18")
+                    "obj=", r"NT AUTHORITY\LocalService", "DisplayName=", "FM Solutions Demo PostgreSQL 18")
         elif image == self.service_host_image and registered.casefold() != image.casefold():
             self.stop()
             command(self.sc, "config", SERVICE, "binPath=", image)
@@ -353,13 +353,20 @@ class Installation:
         if not tables:
             restore(self.bin, dsn, seed)
         with open_database(dsn) as conn:
-            validate_seed(conn, manifest["baseline"])
+            # The private 1.0.4 archive remains byte-for-byte unchanged.
+            # Only add the empty draft table and index to the restored copy.
+            baseline = manifest["baseline"]
+            expected = [{"version": path.stem} for path in migrations()]
+            if baseline["migrations"] == expected[:-1] and expected[-1]["version"] == "008_entry_drafts":
+                initialize(conn)
+                baseline = {**baseline, "migrations": expected}
+            validate_seed(conn, baseline)
 
     def upgrade(self, dsn):
         with open_database(dsn) as conn:
             shops = conn.execute("SELECT id FROM business").fetchall()
             if shops != [{"id": WORKSPACE_ID}]:
-                raise ValueError("The database does not contain the installed FM Solutions shop.")
+                raise ValueError("The database does not contain the installed FM Solutions Demo shop.")
             installed = [row["version"] for row in conn.execute("SELECT version FROM fm_solutions_migration ORDER BY version")]
             expected = [path.stem for path in migrations()]
             if installed != expected[:len(installed)]:
@@ -396,7 +403,7 @@ class Installation:
         write_file(config / "database.dsn", dsn + "\n")
 
     def uninstall(self):
-        close_desktop(self.app_path / "app" / "FM Solutions.exe")
+        close_desktop(self.app_path / "app" / "FM Solutions Demo.exe")
         if self.registered_service_image():
             self.stop()
             command(self.sc, "delete", SERVICE)
@@ -417,7 +424,7 @@ def main():
             os.environ.pop(name)
     try:
         if args.action == "close-desktop":
-            close_desktop(args.app.resolve() / "app" / "FM Solutions.exe")
+            close_desktop(args.app.resolve() / "app" / "FM Solutions Demo.exe")
             return 0
         installation = Installation(args.app.resolve())
         if args.action == "install":
@@ -427,7 +434,7 @@ def main():
         else:
             installation.uninstall()
     except (OSError, ValueError, RuntimeError, psycopg.Error, subprocess.SubprocessError) as error:
-        print(f"FM Solutions setup: {error}", file=sys.stderr)
+        print(f"FM Solutions Demo setup: {error}", file=sys.stderr)
         return 1
     return 0
 

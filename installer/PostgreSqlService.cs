@@ -10,7 +10,7 @@ internal sealed class PostgreSqlService : ServiceBase
 {
     private readonly string data = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "FM Solutions", "PostgreSQL");
+        "FM Solutions Demo", "PostgreSQL");
     private readonly object logLock = new object();
     private SafeFileHandle processJob;
     private Process server;
@@ -18,7 +18,7 @@ internal sealed class PostgreSqlService : ServiceBase
 
     private PostgreSqlService()
     {
-        ServiceName = "FMSolutionsPostgreSQL18";
+        ServiceName = "FMSolutionsDemoPostgreSQL18";
         AutoLog = false;
         CanShutdown = true;
     }

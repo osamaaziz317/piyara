@@ -3,7 +3,7 @@ import { reportGroups } from './guides.js';
 import { kindLabels, label, reportTables } from './report-tables.js';
 import { renderCashStatement } from './cash-statement.js';
 import { createPagination, EMPTY_PAGE_MESSAGE } from './pagination.js';
-import { formatDateInput, parseDateInput } from './ui.js';
+import { dayButtons, formatDateInput, parseDateInput, reportDay } from './ui.js';
 
 const filtersByReport = {
   'voucher-printing': ['from', 'to', 'kind', 'voucher'],
@@ -246,6 +246,16 @@ function workspace(ui, host, entry, state) {
     });
   }
   const reportFilters = host.querySelector('.report-filters');
+  if (controls.to) {
+    reportFilters.insertAdjacentHTML('beforeend', dayButtons);
+    reportFilters.addEventListener('click', event => {
+      const button = event.target.closest('[data-day]');
+      if (!button) return;
+      controls.to.value = formatDateInput(reportDay(Number(button.dataset.day)));
+      if (controls.from) controls.from.value = controls.to.value;
+      update();
+    });
+  }
   reportFilters.addEventListener('change', () => update());
   reportFilters.addEventListener('keydown', event => {
     if (event.key !== 'Enter' || event.isComposing || !event.target.matches('[data-date-filter]')) return;

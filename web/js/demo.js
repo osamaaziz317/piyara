@@ -1,4 +1,5 @@
 // Desktop service facade. Server transactions own all durable state.
+import { today } from './ui.js';
 export { calculateDocumentTotals } from './demo-accounting.js';
 export { MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH } from './credentials.js';
 
@@ -63,12 +64,14 @@ export async function refreshSession(poll = false) {
     if (state !== before || (value.sessionId === before.session?.id && value.revision === before.revision)) return;
   }
   const reply = await send({op:'bootstrap'});
-  if (before === state) install(reply.value);
+  if (before !== state) return;
+  install(reply.value);
+  return before?.revision !== state.revision;
 }
 
 // Cache repeated lookups in memory for one database revision.
 function read(op, args, cached = true) {
-  const key = JSON.stringify([op, args]);
+  const key = JSON.stringify([op, args, op === 'dashboard' || op === 'overdue' ? today() : null]);
   if (cached && cache.has(key)) return cache.get(key);
   const request = new XMLHttpRequest();
   request.open('POST', '/api', false);
@@ -130,6 +133,13 @@ export const demo = {
   profile: () => state.profile,
   settings: () => state.settings,
   revision: () => state.revision,
+  finance: () => state.finance,
+  draftEnabled: () => state.drafts,
+  entryDraft: kind => read('entryDraft', [kind], false),
+  saveDraft: async (...args) => (await send({op:'saveDraft', args})).value,
+  entryParty: async (...args) => (await send({op:'entryParty', args})).value,
+  itemRates: async (...args) => (await send({op:'itemRates', args})).value,
+  registerTotals: async (...args) => (await send({op:'registerTotals', args})).value,
   can: (section, action = 'view', page) => Boolean(state.grants[section]?.includes(action) &&
     (!page || (state.pages?.[section]?.includes(page) ?? true))),
   canReport: id => state.reports.includes(id),

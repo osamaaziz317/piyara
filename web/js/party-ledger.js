@@ -1,10 +1,10 @@
 import { DOCUMENT_TYPES } from './demo-seed.js';
 import { printRecord } from './entry-ui.js';
 import { paginateView } from './pagination.js';
-import { negativeMoney, parseDateInput } from './ui.js';
+import { dayButtons, negativeMoney, parseDateInput, reportDay } from './ui.js';
 
 const route = 'accounting.ledger';
-const amount = new Intl.NumberFormat('en-PK', { maximumFractionDigits: 0 });
+const amount = new Intl.NumberFormat('en-PK', { maximumFractionDigits: 4 });
 const accountNameOrder = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
 const reportMonth = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' });
 const dateText = value => `${value.slice(8, 10)}-${reportMonth.format(new Date(`${value}T00:00:00Z`)).toUpperCase()}-${value.slice(2, 4)}`;
@@ -36,13 +36,17 @@ function transactionRow(ui, row) {
   const isCashVoucher = row.kind === 'receipt' || row.kind === 'payment';
   const number = (isCashVoucher ? sequence?.replace(/^0+(?=\d)/, '') : sequence) ?? row.number;
   const description = [row.kind === 'sale' ? 'Sale Invoice#' : '', row.narration, row.reference].filter(Boolean).join(' · ') || row.title;
-  return `<tr>
+  const section = DOCUMENT_TYPES[row.kind].section;
+  const open = ui.demo.can(section, 'view', row.kind);
+  const target = open ? `data-voucher="${ui.escape(row.id)}" data-route="${section}.${row.kind}" title="Double-click to open ${ui.escape(row.number)}"` : '';
+  return `<tr ${target}>
     <td class="ledger-balance">${balanceAmount(row.balance)}</td><td class="ledger-side">${balanceSide(row.balance)}</td>
     <td class="ledger-movement">${row.credit ? amount.format(row.credit) : ''}</td>
     <td class="ledger-movement">${row.debit ? amount.format(row.debit) : ''}</td>
     <td class="ledger-description"><bdi dir="auto">${ui.escape(description)}</bdi></td>
     <td class="ledger-date">${shortDate(row.date)}</td>
-    <td class="ledger-type">${kind}</td><td class="ledger-number" title="${ui.escape(row.number)}">${ui.escape(number)}</td>
+    <td class="ledger-type">${kind}</td><td class="ledger-number" title="${ui.escape(row.number)}">
+      ${open ? `<button type="button" aria-label="Open ${ui.escape(row.number)}">${ui.escape(number)}</button>` : ui.escape(number)}</td>
   </tr>`;
 }
 
@@ -151,12 +155,25 @@ export function renderPartyLedger(ui) {
     </div><div class="party-ledger-preview"></div>`;
     const preview = page.querySelector('.party-ledger-preview');
     const paginateLedger = paginateView(preview, { label: 'Party ledger', selector: '.party-ledger-sheet', pageSize: 1 });
-    const data = ui.demo.ledger(id, ui.params?.from && ui.params?.to
-      ? { from: ui.params.from, to: ui.params.to } : undefined);
+    const period = ui.params?.from && ui.params?.to ? { from: ui.params.from, to: ui.params.to } : undefined;
+    let selected;
     const render = () => {
-      preview.innerHTML = ledgerSheets(ui, data);
-      paginateLedger();
+      preview.innerHTML = ledgerSheets(ui, ui.demo.ledger(id, period));
+      const match = [...preview.querySelectorAll('[data-voucher]')].filter(row => row.dataset.voucher === selected?.id);
+      const row = match[selected?.index] || match[0];
+      if (row) row.classList.add('ledger-selected');
+      paginateLedger(false, row?.closest('.party-ledger-sheet'));
     };
+    function openVoucher(event) {
+      const row = event.target.closest('[data-voucher]');
+      if (!row || (event.type === 'click' && !event.target.closest('button'))) return;
+      const id = row.dataset.voucher;
+      selected = {id, index:[...preview.querySelectorAll('[data-voucher]')].filter(item => item.dataset.voucher === id).indexOf(row)};
+      ui.go(row.dataset.route, {id, fromLedger:true, fresh:true});
+    }
+    preview.addEventListener('dblclick', openVoucher);
+    preview.addEventListener('click', openVoucher);
+    page.addEventListener('fm:sync', render);
     render();
     const fontLoading = document.fonts.status === 'loading';
     const fonts = document.fonts.ready.then(() => {
@@ -194,7 +211,7 @@ export function renderPartyLedger(ui) {
     </table></div>
     <label class="field"><span>Start date (DD-MM-YYYY)</span><input name="from" type="text" inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off"></label>
     <label class="field"><span>End date (DD-MM-YYYY)</span><input name="to" type="text" inputmode="numeric" maxlength="10" placeholder="DD-MM-YYYY" autocomplete="off"></label>
-    <button class="btn btn-primary" type="submit">View ledger</button>
+    ${dayButtons}<button class="btn btn-primary" type="submit">View ledger</button>
   </form>`;
   const selectionForm = page.querySelector('[data-ledger-select]');
   const search = page.querySelector('[name="account-search"]');
@@ -204,6 +221,14 @@ export function renderPartyLedger(ui) {
   });
   const from = page.querySelector('[name="from"]');
   const to = page.querySelector('[name="to"]');
+  selectionForm.querySelector('.day-buttons').addEventListener('click', event => {
+    const button = event.target.closest('[data-day]');
+    if (!button) return;
+    from.value = to.value = formatDateInput(reportDay(Number(button.dataset.day)));
+    from.setCustomValidity('');
+    to.setCustomValidity('');
+    if (selectedAccountId) selectionForm.requestSubmit();
+  });
   let selectedAccountId = '';
   search.value = ui.params?.search ?? '';
   from.value = formatDateInput(ui.params?.from ?? '');

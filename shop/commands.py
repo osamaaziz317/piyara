@@ -10,7 +10,9 @@ from .books import (
     allocation_parties,
     invoice_party,
     number,
+    rounded,
     rebuild,
+    trade_totals,
     valid_date,
     write_source,
 )
@@ -68,6 +70,7 @@ LINE = [
     "narration",
     "openingKind",
     "openingType",
+    "carryForward",
     "amount",
     "quantity",
     "rate",
@@ -224,6 +227,16 @@ def save_master(conn, b, u, kind, v, remove=False):
             value in (choice["id"], choice["code"]) for choice in m[target]
         ):
             raise ValueError(f"Select an existing {label}.")
+    if old and category in ("parties", "cash", "banks", "items") and not v.get("confirmDuplicate"):
+        stock = category == "items"
+        field = "openingStock" if stock else "openingBalance"
+        if r.get(field) and (r[field] != old.get(field) or r.get("openingType") != old.get("openingType")):
+            table, col = ("movement", "item") if stock else ("journal", "account")
+            if conn.execute(
+                f"""SELECT 1 FROM {table} j JOIN document d ON d.id=j.document_id
+                    WHERE j.{col}=%s AND d.kind='opening' AND d.status='posted' LIMIT 1""", (rid,)
+            ).fetchone():
+                raise ValueError("Possible duplicate. An opening voucher already exists for this record. Both amounts will be added.")
     change = metadata(u, old)
     r.update(change)
     conn.execute(
@@ -276,11 +289,18 @@ def references(conn, d, m, old=None):
             continue
         if d["kind"] in ("receipt", "payment") and not r.get("methodId"):
             raise ValueError("Select a payment method.")
+        if d["kind"] == "receipt":
+            r["reference"] = str(r.get("reference") or "").strip()
+            r["carryForward"] = r.get("carryForward", True) not in (False, "no")
         if r.get("reference") and d["kind"] in ("receipt", "sale-return", "purchase-return"):
             target = conn.execute(
                 "SELECT id,kind,day,sequence,source,status FROM document WHERE lower(number)=lower(%s)",
                 (r["reference"],),
             ).fetchone()
+            if not target and d["kind"] == "receipt":
+                if not any(p.get("reference") == r["reference"] and p.get("partyId") == r.get("partyId")
+                           for p in previous):
+                    raise ValueError("Invoice not found. Choose an unpaid bill or put other details in Narration.")
             if target:
                 kinds = RETURN_INVOICE_KINDS.get(d["kind"], ("sale", "counter"))
                 if (
@@ -291,6 +311,43 @@ def references(conn, d, m, old=None):
                 ):
                     raise ValueError("Select an earlier invoice for this party.")
                 r["referenceInvoiceId"] = target["id"]
+
+
+def warn_duplicate(conn, doc, m):
+    kind = doc["kind"]
+    if kind == "opening":
+        seen = set()
+        for line in doc.get("voucherLines", [doc]):
+            stock = str(line.get("openingKind")).lower() == "inventory"
+            key = line.get("itemId") if stock else line.get("accountId") or line.get("partyId") or line.get("cashId")
+            if not key:
+                continue
+            table, col = ("movement", "item") if stock else ("journal", "account")
+            if key in seen or conn.execute(
+                f"""SELECT 1 FROM {table} j LEFT JOIN document d ON d.id=j.document_id
+                    WHERE j.{col}=%s AND (j.document_id IS NULL OR
+                      (d.kind='opening' AND d.status='posted' AND d.id<>%s)) LIMIT 1""", (key, doc["id"])
+            ).fetchone():
+                name = next((a["name"] for group in ("cash","banks","parties","items")
+                             for a in m[group] if a["id"] == key), key)
+                raise ValueError(f"Possible duplicate. {name} already has an opening entry. Both amounts will be added.")
+            seen.add(key)
+    elif kind in ("receipt", "payment"):
+        seen = set()
+        for line in doc.get("voucherLines", [doc]):
+            key = line.get("partyId"), rounded(number(line.get("amount")), doc["precision"])
+            if key in seen:
+                raise ValueError(f"Possible duplicate. The same party has two lines for {key[1]} in this voucher.")
+            seen.add(key)
+    elif kind not in FINANCIAL and doc.get("partyId") and doc.get("lines"):
+        total = trade_totals(doc, doc["precision"])["total"]
+        match = conn.execute(
+            """SELECT number FROM document WHERE day=%s AND kind=%s AND id<>%s AND status='posted'
+               AND source->>'partyId'=%s AND (posted->>'total')::numeric=%s LIMIT 1""",
+            (doc["date"], kind, doc["id"], doc["partyId"], total),
+        ).fetchone()
+        if match:
+            raise ValueError(f"Possible duplicate. {match['number']} already has the same date, party and amount ({total}).")
 
 
 def save_doc(conn, b, u, kind, v, cancel=False):
@@ -335,6 +392,7 @@ def save_doc(conn, b, u, kind, v, cancel=False):
                 breakageTreatment=settings["breakageTreatment"],
             )
         doc["allowNegative"] = settings["negativeStock"]
+        doc.setdefault("precision", settings["decimalPrecision"])
         if old and "voucherLines" in v:
             for field in LINE:
                 doc.pop(field, None)
@@ -342,7 +400,7 @@ def save_doc(conn, b, u, kind, v, cancel=False):
         m = masters(conn)
         if kind in FINANCIAL:
             if conn.execute(
-                "SELECT 1 FROM document WHERE kind=%s AND day=%s AND id<>%s", (kind, doc["date"], doc["id"])
+                "SELECT 1 FROM document WHERE kind=%s AND day=%s AND id<>%s AND status='posted'", (kind, doc["date"], doc["id"])
             ).fetchone():
                 raise ValueError("This voucher type already exists on this date.")
             if "voucherLines" in v:
@@ -365,7 +423,15 @@ def save_doc(conn, b, u, kind, v, cancel=False):
                 )
             if doc.get("terms") == "":
                 doc["terms"] = None
+            if kind == "counter":
+                total = trade_totals(doc, doc["precision"])["total"]
+                tendered = rounded(number(doc.get("paid")), doc["precision"])
+                doc["paid"] = min(total, tendered)
+                doc["tendered"] = tendered
+                doc["change"] = tendered - doc["paid"]
         references(conn, doc, m, old)
+        if not v.get("confirmDuplicate"):
+            warn_duplicate(conn, doc, m)
         if kind not in FINANCIAL and not doc.get("warehouseId"):
             doc["warehouseId"] = next((w["id"] for w in m["warehouses"] if w["active"]), None)
     previous_balance = (

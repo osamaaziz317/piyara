@@ -12,7 +12,7 @@ from shop.windows_desktop import DESKTOP_MUTEX, MAINTENANCE_MUTEX
 class DesktopParser(argparse.ArgumentParser):
     def exit(self, status=0, message=None):
         if status:
-            raise RuntimeError((message or "FM Solutions could not start.").strip())
+            raise RuntimeError((message or "FM Solutions Demo could not start.").strip())
         super().exit(status, message)
 
 
@@ -30,14 +30,14 @@ def run():
     if not lock or ctypes.get_last_error() == 183:
         if lock:
             kernel.CloseHandle(lock)
-        message_box(None, "FM Solutions is already open. Check the taskbar.", "FM Solutions", 0x40)
+        message_box(None, "FM Solutions Demo is already open. Check the taskbar.", "FM Solutions Demo", 0x40)
         return
     try:
         maintenance = kernel.OpenMutexW(0x100000, False, MAINTENANCE_MUTEX)
         if maintenance or ctypes.get_last_error() != 2:  # ERROR_FILE_NOT_FOUND
             if maintenance:
                 kernel.CloseHandle(maintenance)
-            message_box(None, "FM Solutions is being updated or removed. Open it after Setup finishes.", "FM Solutions", 0x40)
+            message_box(None, "FM Solutions Demo is being updated or removed. Open it after Setup finishes.", "FM Solutions Demo", 0x40)
             return
         with open(os.devnull, "w", encoding="utf-8") as null:
             sys.stdout = sys.stdout or null
@@ -47,7 +47,7 @@ def run():
                     app.main(DesktopParser)
                     return
                 except (OSError, RuntimeError, ValueError) as error:
-                    if message_box(None, str(error), "FM Solutions", 0x15) != 4:
+                    if message_box(None, str(error), "FM Solutions Demo", 0x15) != 4:
                         return
     finally:
         kernel.CloseHandle(lock)

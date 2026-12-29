@@ -158,6 +158,32 @@ function renderChart(container, series, money) {
   });
 }
 
+function dailyBook(ui, day) {
+  if (!day) return '';
+  const money = amount => ui.escape(ui.money(amount || 0));
+  const line = (name, value, total = false) =>
+    `<div class="${total ? 'daily-total' : ''}"><dt>${name}</dt><dd>${money(value)}</dd></div>`;
+  return `<section class="card daily-book" aria-label="Daily cash summary">
+    <div class="card-header">
+      <div><h2>Today's cash book · <span lang="ur">آج کا روزنامچہ</span></h2><p>${ui.date(day.date)} · Cash only</p></div>
+      <div class="day-buttons">
+        ${ui.demo.can('financial', 'add', 'payment') ? '<button type="button" class="btn btn-secondary" data-expense>Quick expense</button>' : ''}
+        ${ui.demo.canReport('cash-statement') ? '<button type="button" class="btn btn-secondary" data-daily>View statement</button>' : ''}
+      </div>
+    </div>
+    <div class="daily-columns">
+      <dl>${line('Opening cash',day.opening)}${line('Cash sales',day.cashSales)}
+        ${line('Customer receipts',day.collections)}${line('Bank withdrawals',day.transfersIn)}
+        ${line('Other receipts',day.otherIn)}${line('Cash available',day.opening + day.received,true)}</dl>
+      <dl>${line('Supplier payments',day.suppliers)}${line('Cash purchases',day.cashPurchases)}
+        ${line('Expenses',day.expenses)}${line('Bank deposits',day.transfersOut)}
+        ${line('Other payments',day.otherOut)}${line('Total paid',day.paid,true)}</dl>
+      <dl><div class="daily-balance"><dt>Cash in hand · <span lang="ur">بقایا روکڑ</span></dt><dd>${money(day.closing)}</dd></div>
+        ${line('Bank balance',day.bank)}${line('Credit sales',day.creditSales)}${line('Credit purchases',day.creditPurchases)}</dl>
+    </div>
+  </section>`;
+}
+
 export function renderDashboard(ui) {
   const {demo, go, escape: safe, icon, money, date} = ui;
   const session = demo.session();
@@ -223,6 +249,7 @@ export function renderDashboard(ui) {
         <h2>Welcome back, ${safe(greeting)}.</h2><p>Developed by Fahad Masood <span aria-hidden="true">·</span> <a href="tel:03263833835">0326 3833835</a></p>
       </div>
     </section>
+    ${dailyBook(ui, dashboard?.daily)}
     ${dashboard ? `<div class="metric-grid" aria-label="Business totals">
       ${kpis.map(([label, value, symbol, shade, caption]) => `<div class="card metric">
         <div class="metric-top"><h3>${label}</h3><span class="feature-icon tint-${shade}">${icon(symbol, 17)}</span></div>
@@ -287,12 +314,18 @@ export function renderDashboard(ui) {
       </dl>
     </section>` : ''}`);
 
+  node.dataset.calendarDay = dashboard?.daily?.date || ui.today();
   if (dashboard) {
     const flowCard = node.querySelector('.flow-card');
     renderChart(flowCard, chartData, money);
     node.addEventListener('fm:show', () => flowCard.dispatchEvent(new Event('fm:show')));
   }
   node.addEventListener('click', event => {
+    if (event.target.closest('[data-expense]')) return go('financial.payment', {expense: true, fresh: true});
+    if (event.target.closest('[data-daily]')) {
+      const day = dashboard.daily.date;
+      return go('reports.cash-statement', {open: true, filters: {from: day, to: day, cashOnly: true}});
+    }
     const button = event.target.closest('[data-go]');
     if (button) go(button.dataset.go, button.dataset.id ? {id: button.dataset.id} :
       button.dataset.new ? {fresh: true} : button.dataset.go === 'coding.items' ? {lowStock: true} : undefined);

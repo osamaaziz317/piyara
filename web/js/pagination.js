@@ -126,8 +126,9 @@ export function paginateView(container, {label, selector, pageSize = 12}) {
     refresh();
   });
 
-  function refresh(reset = false) {
+  function refresh(reset = false, target) {
     const items = container.querySelectorAll(selector);
+    if (target && container.contains(target)) page = Math.max(0, Math.floor([...items].indexOf(target) / pageSize));
     const pages = Math.ceil(items.length / pageSize);
     page = reset ? 0 : Math.min(page, paginationPageLimit(pages) - 1);
     const first = page * pageSize;

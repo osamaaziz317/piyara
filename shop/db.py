@@ -48,7 +48,7 @@ FINANCIAL = {"receipt", "payment", "opening", "journal", "transfer"}
 
 def config_dir():
     if os.name == "nt":
-        return Path(os.environ["LOCALAPPDATA"]) / "FM Solutions"
+        return Path(os.environ["LOCALAPPDATA"]) / "FM Solutions Demo"
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "fm-solutions"
 
 
@@ -59,7 +59,7 @@ def connection_string():
         try:
             return (installation_dir() / "connection" / "database.dsn").read_text(encoding="utf-8").strip()
         except FileNotFoundError as error:
-            raise ValueError("FM Solutions database setup is incomplete. Close this window and run FM Solutions Setup again.") from error
+            raise ValueError("FM Solutions database setup is incomplete. Close this window and run FM Solutions Demo Setup again.") from error
     path = config_dir() / "database.dsn"
     return os.environ.get("FM_SOLUTIONS_DATABASE_URL") or (
         path.read_text().strip() if path.exists() else "dbname=fm_solutions"

@@ -1,8 +1,115 @@
+from collections import defaultdict
 from datetime import date
 
 from .books import accounts, rounded, valid_date
-from .db import FINANCIAL, js, masters
+from .db import FINANCIAL, masters
 from .queries import cash_rows, ledger, options, profit, stocks, trial
+
+
+def _cash_statement_days(conn, m, aid, start, end, cash_only=False):
+    account_ids = [aid] if aid else [a["id"] for a in (m["cash"] if cash_only else m["cash"] + m["banks"])]
+    # Undated account openings and all earlier postings are already in the ledger.
+    running = conn.execute(
+        """SELECT coalesce(sum(debit-credit), 0) AS balance FROM journal
+           WHERE account=ANY(%s) AND (day IS NULL OR day<%s)""",
+        (account_ids, start),
+    ).fetchone()["balance"]
+
+    def dayrow(day):
+        return {
+            "date": day, "opening": running, "closing": running,
+            "receipts": [], "payments": [], "received": 0, "paid": 0,
+        }
+
+    # The ledger groups voucher lines by account. Keep the individual party names and amounts.
+    vouchers = defaultdict(list)
+    for row in cash_rows(conn, account=aid or None, start=start, end=end, master_data=m):
+        vouchers[row["id"], row["accountId"]].append(dict(row, received=row["kind"] == "receipt"))
+
+    days = []
+    for entry in conn.execute(
+        """SELECT d.id, d.kind, d.number, j.day, j.account, j.debit, j.credit, j.details,
+                  d.posted->>'party' AS party, d.posted->>'partyUr' AS party_ur,
+                  d.posted->>'reference' AS reference, d.posted->>'narration' AS narration,
+                  CASE WHEN d.kind='transfer' THEN coalesce(d.posted->'voucherLines',jsonb_build_array(d.posted)) END AS transfers
+           FROM journal j JOIN document d ON d.id=j.document_id
+           WHERE j.account=ANY(%s) AND j.day BETWEEN %s AND %s AND d.status='posted'
+           ORDER BY j.day, (d.kind='opening') DESC, d.sequence, j.account""",
+        (account_ids, start, end),
+    ):
+        day = entry["day"].isoformat()
+        if not days or days[-1]["date"] != day:
+            days.append(dayrow(day))
+        current = days[-1]
+        running += entry["debit"] - entry["credit"]
+        current["closing"] = running
+        kind = entry["kind"]
+        if kind == "opening":
+            # A dated opening belongs to this morning, even if entered after the day's sales.
+            current["opening"] = running
+            continue
+        if kind in ("receipt", "payment"):
+            rows = vouchers[entry["id"], entry["account"]]
+        else:
+            label = {
+                "sale": "SALE A/C", "counter": "SALE A/C", "purchase": "PURCHASE A/C",
+                "journal": "Journal voucher", "transfer": "Account transfer",
+            }.get(kind)
+            rows = [
+                {
+                    "id": entry["id"], "date": day, "kind": kind, "number": entry["number"],
+                    "accountId": entry["account"],
+                    "party": label or entry["party"], "partyUr": "" if label else entry["party_ur"],
+                    "reference": line.get("reference"), "narration": line.get("narration"),
+                    "amount": line["debit"] or line["credit"], "received": line["debit"] > 0,
+                }
+                for line in entry["details"] or [entry]
+            ]
+            if kind == "transfer":
+                matching = (line for line in entry["transfers"] if entry["account"] in (line["toId"], line["fromId"]))
+                for row, line in zip(rows, matching):
+                    row["otherAccountId"] = line["fromId" if row["received"] else "toId"]
+        for row in rows:
+            current["receipts" if row["received"] else "payments"].append(row)
+            current["received" if row["received"] else "paid"] += row["amount"]
+    return days or [dict(dayrow(start), endDate=end)]
+
+
+def daily_summary(conn, m, day):
+    """Split today's posted movements without counting bank receipts as till cash."""
+    cash = _cash_statement_days(conn, m, "", day, day, cash_only=True)[0]
+    catalog = accounts(m)
+    totals = defaultdict(int)
+    for row in cash["receipts"] + cash["payments"]:
+        kind = row["kind"]
+        party_type = catalog.get(row.get("partyId"), {}).get("accountType")
+        if kind in ("counter", "sale"):
+            key = "cashSales"
+        elif kind == "purchase":
+            key = "cashPurchases"
+        elif kind == "receipt" and party_type == "Customer":
+            key = "collections"
+        elif kind == "payment" and party_type == "Supplier":
+            key = "suppliers"
+        elif kind == "payment" and party_type == "Expense":
+            key = "expenses"
+        elif kind == "transfer" and catalog.get(row.get("otherAccountId"), {}).get("accountType") == "Bank":
+            key = "transfersIn" if row["received"] else "transfersOut"
+        else:
+            key = "otherIn" if row["received"] else "otherOut"
+        totals[key] += row["amount"]
+    for row in conn.execute(
+        """SELECT kind, sum((posted->>'balance')::numeric) AS amount FROM document
+           WHERE status='posted' AND day=%s AND kind IN ('sale','counter','purchase') GROUP BY kind""",
+        (day,),
+    ):
+        totals["creditPurchases" if row["kind"] == "purchase" else "creditSales"] += row["amount"]
+    totals["bank"] = conn.execute(
+        """SELECT coalesce(sum(debit-credit),0) AS amount FROM journal
+           WHERE account=ANY(%s) AND (day IS NULL OR day<=%s)""",
+        ([a["id"] for a in m["banks"]], day),
+    ).fetchone()["amount"]
+    return {**totals, **{k: cash[k] for k in ("opening", "received", "paid", "closing", "date")}}
 
 
 def report(conn, b, kind, f):
@@ -93,60 +200,10 @@ def report(conn, b, kind, f):
                 "options": {"account": choices, "party": options(m["parties"])},
                 "selected": {"account": aid, "party": party},
             }
-        days = []
-        if start and end:
-            rows = cash_rows(conn, account=aid or None, end=end, master_data=m)
-            allrows = [dict(r, received=r["kind"] == "receipt") for r in rows]
-            order = {}
-            for r in conn.execute(
-                """SELECT id,sequence,CASE WHEN kind <> ALL(%s)
-                  AND (%s='' OR posted->>'cashId'=%s) AND posted->'paid' NOT IN ('0'::jsonb,'null'::jsonb)
-                  THEN posted - ARRAY['lines','movements'] END AS paid_document
-                FROM document WHERE status='posted' AND day<=%s""",
-                (list(FINANCIAL), aid, aid, end),
-            ):
-                order[r["id"]] = r["sequence"]
-                d = r["paid_document"]
-                if not d or not d.get("paid"):
-                    continue
-                entry = next((a for a in d["entries"] if a["accountId"] == d.get("cashId")), None)
-                if not entry:
-                    continue
-                label = {"sale": "SALE A/C", "counter": "SALE A/C", "purchase": "PURCHASE A/C"}.get(d["kind"])
-                allrows.append(
-                    {
-                        **{k: d.get(k) for k in ("id", "date", "kind", "number", "reference", "narration")},
-                        "accountId": d["cashId"],
-                        "party": label or d["party"],
-                        "partyUr": "" if label else d.get("partyUr"),
-                        "amount": entry["credit"] or entry["debit"],
-                        "received": entry["debit"] > 0,
-                    }
-                )
-            running = 0
-
-            def dayrow(day):
-                return {
-                    "date": day,
-                    "opening": running,
-                    "closing": running,
-                    "receipts": [],
-                    "payments": [],
-                    "received": 0,
-                    "paid": 0,
-                }
-
-            for r in sorted(allrows, key=lambda r: (r["date"], order[r["id"]])):
-                if r["date"] >= start:
-                    if not days or days[-1]["date"] != r["date"]:
-                        days.append(dayrow(r["date"]))
-                    days[-1]["receipts" if r["received"] else "payments"].append(r)
-                    days[-1]["received" if r["received"] else "paid"] += r["amount"]
-                running += (1 if r["received"] else -1) * r["amount"]
-                if days:
-                    days[-1]["closing"] = running
-            if not days:
-                days = [dict(dayrow(start), endDate=end)]
+        cash_only = not aid and f.get("cashOnly", "account" not in f)
+        if cash_only:
+            account = {"name": "Cash only"}
+        days = _cash_statement_days(conn, m, aid, start, end, cash_only) if start and end else []
         return {
             "days": days,
             "account": account,
@@ -215,29 +272,23 @@ def report(conn, b, kind, f):
         selected = f.get("voucher", "")
         voucher_kind = f.get("kind")
         methods = {r["id"]: r for r in m["methods"]}
-        columns = "posted"
-        if selected:
-            columns = """CASE WHEN posted->'id'=%(voucher)s THEN posted
-                ELSE jsonb_build_object('id',posted->'id','number',posted->'number','date',posted->'date')
-                END AS posted"""
         result = []
         for r in conn.execute(
-            f"""SELECT {columns} FROM document WHERE kind=ANY(%(kinds)s)
+            """SELECT id, number, day, CASE WHEN %(voucher)s='' OR id=%(voucher)s THEN posted END AS posted
+              FROM document WHERE kind=ANY(%(kinds)s)
               AND (%(start)s::date IS NULL OR day>=%(start)s)
               AND (%(end)s::date IS NULL OR day<=%(end)s)
-              AND (%(kind)s::jsonb IS NULL OR posted->'kind'=%(kind)s)
               ORDER BY day DESC,sequence DESC""",
             {
-                "voucher": js(selected),
-                "kind": js(voucher_kind) if voucher_kind else None,
-                "kinds": list(FINANCIAL),
+                "voucher": selected or "",
+                "kinds": [k for k in FINANCIAL if not voucher_kind or k == voucher_kind],
                 "start": start,
                 "end": end,
             },
         ):
             d = r["posted"]
-            choices.append({"id": d["id"], "name": d["number"], "date": d["date"]})
-            if selected and d["id"] != selected:
+            choices.append({"id": r["id"], "name": r["number"], "date": r["day"].isoformat()})
+            if not d:
                 continue
             for l in d.get("voucherLines", [d]):
                 first = item_map.get(l.get("itemId")) or catalog.get(

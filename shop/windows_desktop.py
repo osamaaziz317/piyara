@@ -8,7 +8,7 @@ from ctypes import wintypes
 from functools import cache
 
 
-DESKTOP_MUTEX = r"Global\FM Solutions Desktop"
+DESKTOP_MUTEX = r"Global\FM Solutions Demo Desktop"
 MAINTENANCE_MUTEX = DESKTOP_MUTEX + " Maintenance"
 BROWSER_WINDOW = "Chrome_WidgetWin_1"
 
@@ -170,7 +170,7 @@ def close_desktop(executable, timeout=20):
         deadline = time.monotonic() + timeout
         while active := {pid for pid, handle in handles.items() if kernel.WaitForSingleObject(handle, 0) != 0}:
             if time.monotonic() >= deadline:
-                raise ValueError("FM Solutions is still open. Finish any unsaved work or close its window, then retry.")
+                raise ValueError("FM Solutions Demo is still open. Finish any unsaved work or close its window, then retry.")
             for pid in active - signaled:
                 if signal_desktop_close(kernel, pid):
                     signaled.add(pid)

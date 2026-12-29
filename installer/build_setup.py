@@ -60,8 +60,8 @@ def main():
     if payload.exists():
         shutil.rmtree(payload)
     payload.mkdir()
-    shutil.copytree(windows / "runtime" / "FM Solutions", payload / "app")
-    shutil.copytree(windows / "runtime" / "FM Solutions Maintenance", payload / "maintenance")
+    shutil.copytree(windows / "runtime" / "FM Solutions Demo", payload / "app")
+    shutil.copytree(windows / "runtime" / "FM Solutions Demo Maintenance", payload / "maintenance")
     postgres = payload / "postgres"
     postgres.mkdir()
     for directory in ("bin", "lib", "share"):
@@ -69,7 +69,7 @@ def main():
     for license_file in args.postgres.glob("*license*.txt"):
         shutil.copy2(license_file, postgres)
     compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    service_host = postgres / "bin" / "FM Solutions PostgreSQL Service.exe"
+    service_host = postgres / "bin" / "FM Solutions Demo PostgreSQL Service.exe"
     subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64",
                     "/reference:System.ServiceProcess.dll", f"/out:{service_host}",
                     str(ROOT / "installer/PostgreSqlService.cs")], check=True)
@@ -82,7 +82,7 @@ def main():
     shutil.copy2(args.vc_redist, payload / "vc_redist.x64.exe")
     subprocess.run([str(args.iscc), f"/DPayload={payload}", f"/DBuildVersion={args.version}",
                     str(ROOT / "installer" / "fm-solutions.iss")], check=True)
-    setup = ROOT / "dist" / "windows" / "FM Solutions Setup.exe"
+    setup = ROOT / "dist" / "windows" / "FM Solutions Demo Setup.exe"
     with setup.open("rb") as stream:
         checksum = hashlib.file_digest(stream, "sha256").hexdigest()
     setup.with_suffix(".sha256").write_text(f"{checksum}  {setup.name}\n", encoding="ascii")

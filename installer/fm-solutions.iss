@@ -7,27 +7,27 @@
 
 [Setup]
 #ifdef DatabaseRepair
-AppId={{22A88E6D-0C4B-4F56-AA82-CE48F28FB656}
-AppName=FM Solutions Database Repair
+AppId={{16A7B764-0C8D-4CB3-A220-F3AAE9109579}
+AppName=FM Solutions Demo Database Repair
 CreateAppDir=no
 Uninstallable=no
-OutputBaseFilename=FM Solutions Database Repair
+OutputBaseFilename=FM Solutions Demo Database Repair
 #else
-AppId={{DC7C9B64-90C3-4F5C-A167-B02FB8944C84}
-AppName=FM Solutions
-DefaultDirName={autopf}\FM Solutions
+AppId={{A7291E8A-40D3-4EDD-AE6A-82DECAB21A21}
+AppName=FM Solutions Demo
+DefaultDirName={autopf}\FM Solutions Demo
 DisableDirPage=yes
 UsePreviousAppDir=no
 DisableProgramGroupPage=yes
-UninstallDisplayIcon={app}\app\FM Solutions.exe
-OutputBaseFilename=FM Solutions Setup
+UninstallDisplayIcon={app}\app\FM Solutions Demo.exe
+OutputBaseFilename=FM Solutions Demo Setup
 #endif
 AppVersion={#BuildVersion}
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
-SetupMutex=Global\FM Solutions Installation
+SetupMutex=Global\FM Solutions Demo Installation
 OutputDir=..\dist\windows
 Compression=lzma2/fast
 SolidCompression=yes
@@ -37,12 +37,12 @@ WizardStyle=modern
 [Files]
 Source: "{#Payload}\maintenance\*"; DestDir: "{tmp}\fm-maintenance"; Flags: dontcopy recursesubdirs createallsubdirs
 #ifdef DatabaseRepair
-Source: "{#Payload}\postgres\bin\FM Solutions PostgreSQL Service.exe"; DestDir: "{code:AppDirectory}\postgres\bin"; Flags: ignoreversion
+Source: "{#Payload}\postgres\bin\FM Solutions Demo PostgreSQL Service.exe"; DestDir: "{code:AppDirectory}\postgres\bin"; Flags: ignoreversion
 #else
 Source: "{#Payload}\app\*"; DestDir: "{app}\app"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Payload}\maintenance\*"; DestDir: "{app}\maintenance"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Payload}\postgres\*"; DestDir: "{app}\postgres"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#Payload}\browser\*"; DestDir: "{app}\browser"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#Payload}\browser\*"; DestDir: "{app}\browser"; Excludes: "*.log"; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
 Source: "{#Payload}\seed\shop-starting-data.dump"; DestDir: "{tmp}\fm-seed"; Flags: deleteafterinstall
 Source: "{#Payload}\seed\seed-manifest.json"; DestDir: "{tmp}\fm-seed"; Flags: deleteafterinstall
@@ -50,12 +50,12 @@ Source: "{#Payload}\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinst
 
 #ifndef DatabaseRepair
 [Icons]
-Name: "{autoprograms}\FM Solutions"; Filename: "{app}\app\FM Solutions.exe"
-Name: "{autodesktop}\FM Solutions"; Filename: "{app}\app\FM Solutions.exe"
+Name: "{autoprograms}\FM Solutions Demo"; Filename: "{app}\app\FM Solutions Demo.exe"
+Name: "{autodesktop}\FM Solutions Demo"; Filename: "{app}\app\FM Solutions Demo.exe"
 #endif
 
 [Run]
-Filename: "{code:AppDirectory}\app\FM Solutions.exe"; Description: "Open FM Solutions"; Flags: postinstall nowait runasoriginaluser skipifsilent; Check: CanOpenApp
+Filename: "{code:AppDirectory}\app\FM Solutions Demo.exe"; Description: "Open FM Solutions Demo"; Flags: postinstall nowait runasoriginaluser skipifsilent; Check: CanOpenApp
 
 [Code]
 var
@@ -71,7 +71,7 @@ function CloseMaintenanceHandle(Handle: THandle): Boolean;
 function BeginMaintenance(): Boolean;
 begin
   if MaintenanceLock = 0 then
-    MaintenanceLock := CreateMaintenanceMutex(0, False, 'Global\FM Solutions Desktop Maintenance');
+    MaintenanceLock := CreateMaintenanceMutex(0, False, 'Global\FM Solutions Demo Desktop Maintenance');
   Result := MaintenanceLock <> 0;
 end;
 
@@ -86,7 +86,7 @@ end;
 function AppDirectory(Param: String): String;
 begin
 #ifdef DatabaseRepair
-  Result := ExpandConstant('{autopf}\FM Solutions');
+  Result := ExpandConstant('{autopf}\FM Solutions Demo');
 #else
   Result := ExpandConstant('{app}');
 #endif
@@ -100,8 +100,8 @@ end;
 procedure LogMaintenance(const Line: String; const Error, FirstLine: Boolean);
 begin
   Log(Line);
-  if Pos('FM Solutions setup: ', Line) = 1 then
-    DatabaseError := Copy(Line, Length('FM Solutions setup: ') + 1, Length(Line));
+  if Pos('FM Solutions Demo setup: ', Line) = 1 then
+    DatabaseError := Copy(Line, Length('FM Solutions Demo setup: ') + 1, Length(Line));
 end;
 
 function Maintenance(const Action: String): Boolean;
@@ -114,12 +114,12 @@ begin
   if Action = 'install' then
     Params := Params + ' --seed ' + AddQuotes(ExpandConstant('{tmp}\fm-seed'));
 #ifdef DatabaseRepair
-  ProgramPath := ExpandConstant('{tmp}\fm-maintenance\FM Solutions Maintenance.exe');
+  ProgramPath := ExpandConstant('{tmp}\fm-maintenance\FM Solutions Demo Maintenance.exe');
 #else
   if Action = 'prepare' then
-    ProgramPath := ExpandConstant('{tmp}\fm-maintenance\FM Solutions Maintenance.exe')
+    ProgramPath := ExpandConstant('{tmp}\fm-maintenance\FM Solutions Demo Maintenance.exe')
   else
-    ProgramPath := AppDirectory('') + '\maintenance\FM Solutions Maintenance.exe';
+    ProgramPath := AppDirectory('') + '\maintenance\FM Solutions Demo Maintenance.exe';
 #endif
   Result := ExecAndLogOutput(ProgramPath,
     Params, '', SW_SHOWNORMAL, ewWaitUntilTerminated, ExitCode, @LogMaintenance) and (ExitCode = 0);
@@ -132,14 +132,14 @@ begin
   Result := '';
 #ifdef DatabaseRepair
   if not FileExists(AppDirectory('') + '\postgres\bin\postgres.exe') or
-      not FileExists(AppDirectory('') + '\app\FM Solutions.exe') then begin
-    Result := 'Install FM Solutions before running Database Repair.';
+      not FileExists(AppDirectory('') + '\app\FM Solutions Demo.exe') then begin
+    Result := 'Install FM Solutions Demo before running Database Repair.';
     exit;
   end;
 #endif
   ExtractTemporaryFiles('{tmp}\fm-maintenance\*');
   if not BeginMaintenance() then begin
-    Result := 'Setup could not reserve the FM Solutions maintenance window.';
+    Result := 'Setup could not reserve the FM Solutions Demo maintenance window.';
     exit;
   end;
   if not Maintenance('prepare') then begin
@@ -176,15 +176,19 @@ begin
       DatabaseError := 'PostgreSQL could not start after checking its Windows runtime. See the Setup log.';
     EndMaintenance();
     if not DatabaseReady then
-      SuppressibleMsgBox('FM Solutions could not finish setting up its database.' + #13#10 +
+      SuppressibleMsgBox('FM Solutions Demo could not finish setting up its database.' + #13#10 +
         DatabaseError, mbError, MB_OK, IDOK);
   end;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+#ifndef DatabaseRepair
+  if (CurPageID = wpReady) and FileExists(ExpandConstant('{commonappdata}\FM Solutions Demo\installation.json')) then
+    WizardForm.NextButton.Caption := '&Update';
+#endif
   if (CurPageID = wpFinished) and not DatabaseReady then
-    WizardForm.FinishedLabel.Caption := 'FM Solutions database setup is incomplete.' + #13#10 +
+    WizardForm.FinishedLabel.Caption := 'FM Solutions Demo database setup is incomplete.' + #13#10 +
       DatabaseError + #13#10 + 'Click Finish to close Setup.';
 end;
 
@@ -199,7 +203,7 @@ begin
   if CurUninstallStep = usAppMutexCheck then begin
     { Upgraded installations can still have the old AppMutex in the uninstall log. }
     if not BeginMaintenance() then
-      RaiseException('Uninstall could not reserve the FM Solutions maintenance window.');
+      RaiseException('Uninstall could not reserve the FM Solutions Demo maintenance window.');
     if not Maintenance('close-desktop') then begin
       EndMaintenance();
       RaiseException(DatabaseError);

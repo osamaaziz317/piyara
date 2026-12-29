@@ -124,6 +124,8 @@ def load_workspace(conn, snap, restore_by=None):
     if restore_by:
         if not existing:
             raise ValueError("No active business to restore.")
+        if conn.execute("SELECT to_regclass('entry_draft') AS drafts").fetchone()["drafts"]:
+            conn.execute("DELETE FROM entry_draft")
         for table in (
             "allocation",
             "journal",

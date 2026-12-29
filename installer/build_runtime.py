@@ -31,12 +31,12 @@ def build(license_config):
         "--add-data", f"{root / 'shop/migrations'}:shop/migrations",
     ]
     PyInstaller.__main__.run([
-        *common, "--name", "FM Solutions", "--windowed",
+        *common, "--name", "FM Solutions Demo", "--windowed",
         "--add-data", f"{root / 'web'}:web", "--add-data", f"{bundled_config}:.",
         str(root / "installer/desktop.py"),
     ])
     PyInstaller.__main__.run([
-        *common, "--name", "FM Solutions Maintenance", "--console", str(root / "installer/maintenance.py"),
+        *common, "--name", "FM Solutions Demo Maintenance", "--console", str(root / "installer/maintenance.py"),
     ])
 
 
