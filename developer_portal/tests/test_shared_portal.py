@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
+import pyotp
 
 from portal import config, security, storage, store
 from portal.app import create_app
@@ -50,6 +51,69 @@ class SharedPortal(unittest.TestCase):
         response = self.post(client, "/login", username="developer", password=self.password)
         self.assertEqual(response.status_code, 303)
         self.assertEqual(response.headers["location"], "/")
+
+    def test_attempts_shared_between_workers_before_hashing(self):
+        second = self.worker()
+        second.get("/login")
+        with patch("portal.guard.time", return_value=2000000000):
+            for client in (self.first, second, self.first, self.first, second):
+                self.assertEqual(self.post(client, "/login", username="unknown", password="bad").status_code, 401)
+            with patch("portal.security.check_password") as check:
+                blocked = self.post(second, "/login", username="developer", password=self.password)
+                check.assert_not_called()
+                self.assertEqual(blocked.status_code, 429)
+                self.assertEqual(blocked.headers["Retry-After"], "60")
+        with patch("portal.guard.time", return_value=2000000061):
+            self.sign_in(second)
+
+    def test_two_step_setup_is_private_session_bound_and_expires(self):
+        other = self.worker()
+        self.sign_in(other)
+        path = "/account/two-step"
+        self.assertEqual(self.post(self.first, path, action="begin", current_password="bad").status_code, 400)
+        result = self.post(self.first, path, action="begin", current_password=self.password)
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        setup = result.json()
+        for value in (setup["key"], *setup["codes"]):
+            self.assertNotIn(value, self.path.read_text())
+            self.assertNotIn(value, self.first.get("/").text)
+        code = pyotp.TOTP(setup["key"]).now()
+        self.assertEqual(self.post(other, path, action="enable", code=code).status_code, 400)
+        self.assertEqual(self.post(self.first, path, action="enable", code=setup["codes"][0]).status_code, 400)
+        with patch("portal.guard.time", return_value=0):
+            self.post(self.first, path, action="begin", current_password=self.password)
+        self.assertEqual(self.post(self.first, path, action="enable", code=code).status_code, 400)
+        self.sign_in(other)
+
+    def test_two_step_and_recovery_across_restarts(self):
+        other = self.worker()
+        self.sign_in(other)
+        path = "/account/two-step"
+        setup = self.post(self.first, path, action="begin", current_password=self.password).json()
+        code = pyotp.TOTP(setup["key"]).now()
+        self.assertTrue(self.post(self.first, path, action="enable", code=code).json()["changed"])
+        self.assertEqual(other.get("/").headers["location"], "/login")
+        other = self.worker()
+        self.assertIn('id="login-code"', other.get("/login").text)
+        spare = setup["codes"]
+        def login(value):
+            return self.post(other, "/login", username="developer", password=self.password, code=value).status_code
+        self.assertEqual(login(""), 401)
+        self.assertEqual(login(code), 401)
+        self.assertEqual(login(spare[0]), 303)
+        self.assertEqual(login(spare[0]), 401)
+        updated = secrets.token_urlsafe(24)
+        fields = dict(current_password=self.password, new_password=updated, confirm_password=updated)
+        self.assertEqual(self.post(other, "/account/password", **fields).status_code, 400)
+        self.assertTrue(self.post(other, "/account/password", **fields, code=spare[1]).json()["changed"])
+        self.password = updated
+        self.assertEqual(login(spare[1]), 401)
+        self.assertEqual(login(spare[2]), 303)
+        fields = dict(action="disable", current_password=self.password)
+        self.assertEqual(self.post(other, path, **fields).status_code, 400)
+        self.assertTrue(self.post(other, path, **fields, code=spare[3]).json()["changed"])
+        self.assertNotIn('id="login-code"', other.get("/login").text)
+        self.sign_in(self.worker())
 
     def assert_enabled(self, response, device):
         self.assertEqual(response.status_code, 200)
@@ -167,6 +231,57 @@ class SharedPortal(unittest.TestCase):
             new = self.post(restarted, "/login", username="developer", password=new_password)
             self.assertEqual(new.status_code, 303)
             self.assertIn("Existing client", restarted.get("/").text)
+
+    def test_password_form_across_workers_and_restart(self):
+        other = self.worker()
+        self.sign_in(other)
+        self.post(self.first, "/licenses", label="Existing client")
+        before = self.path.read_bytes()
+        password = secrets.token_urlsafe(22)
+        fields = dict(current_password=self.password, new_password=password, confirm_password=password)
+
+        def change(**overrides):
+            return self.post(self.first, "/account/password", **{**fields, **overrides})
+
+        self.assertEqual(change(csrf_token="expired").status_code, 403)
+        for invalid in (dict(current_password="wrong"), dict(confirm_password="different"),
+                        dict(new_password="short", confirm_password="short"),
+                        dict(new_password=self.password, confirm_password=self.password)):
+            self.assertEqual(change(**invalid).status_code, 400)
+        with patch("portal.storage.os.replace", side_effect=PermissionError()):
+            self.assertEqual(change().status_code, 503)
+        self.assertEqual(self.first.get("/").status_code, 200)
+        self.assertTrue(change().json()["changed"])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertNotIn(password, self.path.with_name("portal_state.py.password.json").read_text())
+        self.assertEqual(self.first.get("/").headers["location"], "/login")
+        self.assertEqual(other.get("/").headers["location"], "/login")
+        self.assertEqual(self.post(other, "/account/password", **fields).headers["location"], "/login")
+        restarted = self.worker()
+        restarted.get("/login")
+        self.assertEqual(self.post(restarted, "/login", username="developer", password=self.password).status_code, 401)
+        self.assertEqual(self.post(restarted, "/login", username="developer", password=password).status_code, 303)
+        self.assertIn("Existing client", restarted.get("/").text)
+        reset = secrets.token_urlsafe(22)
+        with patch.object(config, "ADMIN_PASSWORD_HASH", security.password_hash(reset)):
+            worker = self.worker()
+            worker.get("/login")
+            self.assertEqual(self.post(worker, "/login", username="developer", password=password).status_code, 401)
+            self.assertEqual(self.post(worker, "/login", username="developer", password=reset).status_code, 303)
+
+    def test_stale_access_action_does_not_change_newer_decision(self):
+        self.post(self.first, "/licenses", label="New client")
+        license_id = next(iter(self.state()["licenses"]))
+        url = f"/licenses/{license_id}/access"
+
+        def change(value):
+            return self.first.post(url, headers={"Origin": ORIGIN, "Accept": "application/json"}, data={
+                "csrf_token": self.first.cookies["__Host-fm_portal_csrf"], "enabled": value, "expected_version": 1,
+            })
+
+        self.assertEqual(change("false").json(), {"enabled": False, "version": 2, "pending": None})
+        self.assertEqual(change("true").status_code, 409)
+        self.assertFalse(self.state()["licenses"][license_id]["enabled"])
 
     def test_corruption_is_reported_without_overwriting_the_file(self):
         self.post(self.first, "/licenses", label="Original")

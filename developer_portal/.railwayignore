@@ -8,6 +8,7 @@
 /portal/*
 !/portal/__init__.py
 !/portal/app.py
+!/portal/guard.py
 !/portal/backup.py
 !/portal/recovery.py
 !/portal/security.py
@@ -18,9 +19,13 @@
 /static/*
 !/static/portal.css
 !/static/portal.js
+!/static/password.js
+!/static/security.js
+!/static/signin.css
 !/static/fm.png
 !/templates/
 /templates/*
 !/templates/base.html
 !/templates/dashboard.html
 !/templates/login.html
+!/templates/brand.svg

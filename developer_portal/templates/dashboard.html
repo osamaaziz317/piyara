@@ -1,19 +1,87 @@
 {% extends "base.html" %}
 {% block title %}Client licenses · FM Solutions Developer Portal{% endblock %}
-{% block head %}<script src="/static/portal.js?v=3" defer></script>{% endblock %}
+{% block head %}
+<script src="/static/portal.js?v=4" defer></script>
+<script src="/static/security.js?v=1" defer></script>
+{% endblock %}
 {% block account %}
 <div class="account">
   <span>{{ developer_username }}</span>
+  <button type="button" class="secondary" data-open="two-step" aria-haspopup="dialog">{{ icon('shield') }} Two-step <strong class="factor-status">{{ 'On' if two_step else 'Off' }}</strong></button>
+  <button type="button" class="secondary" data-open="change-password" aria-haspopup="dialog" aria-label="Change password">{{ icon('key') }} <span class="long-label">Change password</span><span class="short-label">Password</span></button>
   <form method="post" action="/logout">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit" class="secondary">Sign out</button>
+    <button type="submit" class="secondary">{{ icon('logout') }} Sign out</button>
   </form>
 </div>
 {% endblock %}
 {% block content %}
 <main class="frame dashboard">
+  <dialog class="backup-dialog" id="two-step" aria-labelledby="security-title">
+    <form method="post" action="/account/two-step" class="backup-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="username" autocomplete="username" value="{{ developer_username }}">
+      <h2 id="security-title">{{ icon('shield') }} Two-step login</h2>
+      {% if two_step %}
+      <p>Two-step login is on. You have {{ codes_left }} unused recovery {{ 'code' if codes_left == 1 else 'codes' }}. Turning it off signs you out everywhere and removes this extra protection.</p>
+      {{ password_input('setup-password', 'Current password', 'current-password') }}
+      {{ factor_input('disable-code') }}
+      {% else %}
+      <div id="begin-setup">
+        <p>Use a code from an authenticator app alongside your password. Confirm your password to set it up.</p>
+        {{ password_input('setup-password', 'Current password', 'current-password') }}
+      </div>
+      <fieldset id="confirm-setup" hidden disabled>
+        <p><b>1. Scan in your authenticator app</b> or enter the key below. Keep the QR code and key private.</p>
+        <svg id="setup-qr" role="img" aria-label="Scan this QR code" shape-rendering="crispEdges"><path/></svg>
+        <code id="setup-key"></code>
+        <p><b>2. Save these single-use recovery codes</b> somewhere safe in case you lose your phone. They appear only once.</p>
+        <div id="recovery-codes"></div>
+        <label><input type="checkbox" required> I saved my recovery codes</label>
+        <div class="field">
+          <label for="setup-code">3. Enter the 6-digit code from your app</label>
+          <input id="setup-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+        </div>
+        <p>Finish within 10 minutes. You’ll sign in again on each device.</p>
+      </fieldset>
+      {% endif %}
+      <p class="notice error" role="alert" hidden></p>
+      <div class="backup-footer">
+        <button type="button" class="secondary" data-close>Cancel</button>
+        <button type="submit" class="primary{{ ' danger' if two_step }}">{{ 'Turn off two-step' if two_step else 'Start setup' }}</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="backup-dialog" id="change-password" aria-labelledby="password-title">
+    <form method="post" action="/account/password" class="backup-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="username" autocomplete="username" value="{{ developer_username }}">
+      <h2 id="password-title">{{ icon('key') }} Change password</h2>
+      <p>Use 12 to 256 characters. You’ll need to sign in again on every device.</p>
+      {{ password_input('current_password', 'Current password', 'current-password') }}
+      {{ password_input('new_password', 'New password', 'new-password') }}
+      {{ password_input('confirm_password', 'Confirm new password', 'new-password') }}
+      {% if two_step %}{{ factor_input('change-code') }}{% endif %}
+      <p class="notice error" role="alert" hidden></p>
+      <div class="backup-footer">
+        <button type="button" class="secondary" data-close>Cancel</button>
+        <button type="submit" class="primary">Save password</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="backup-dialog" id="access-confirm" aria-labelledby="access-title">
+    <div class="backup-form">
+      <h2 id="access-title"></h2>
+      <p id="access-description"></p>
+      <div class="backup-footer">
+        <button type="button" class="secondary" data-close autofocus>Cancel</button>
+        <button type="button" class="primary" id="confirm-access"></button>
+      </div>
+    </div>
+  </dialog>
+  <p class="notice toast" role="status" id="action-status" hidden></p>
   <div class="dashboard-heading">
-    <h1>Client licenses</h1>
+    <div><h1>Client licenses</h1><p class="subtitle">Manage software access and monthly payments.</p></div>
     <div class="backup-actions">
       <form action="/backups/download" method="post">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -42,7 +110,16 @@
         </button>
       </form>
       {% endif %}
+      <button class="primary backup-button" type="button" data-open="new-license" aria-haspopup="dialog">{{ icon('plus') }} New license</button>
     </div>
+  </div>
+  <div class="overview" aria-label="Quick filters" hidden>
+    {% for key, glyph, label in [('all','clients','All clients'), ('online','monitor','Online now'), ('overdue','calendar','Overdue'), ('disabled','lock','Access off')] %}
+    <button class="metric" data-filter="{{ key }}" aria-pressed="{{ 'true' if key == 'all' else 'false' }}">
+      <span class="metric-symbol">{{ icon(glyph) }}</span>
+      <span>{{ label }}<strong>0</strong></span>
+    </button>
+    {% endfor %}
   </div>
   <div class="notice" role="status" id="backup-result" hidden>
     <p></p>
@@ -73,70 +150,68 @@
   {% if activation_code %}
   <section class="notice activation" aria-labelledby="activation-title">
     <h2 id="activation-title">Activation code{% if code_label %} for {{ code_label }}{% endif %}</h2>
-    <p>Developer portal URL <strong class="portal-url">{{ portal_url }}</strong></p>
+    <div class="code-row"><strong class="portal-url" id="portal-url">{{ portal_url }}</strong>
+      <button type="button" class="secondary" data-copy="portal-url" hidden>Copy URL</button></div>
     <div class="code-row">
       <code id="activation-code">{{ activation_code }}</code>
-      <button type="button" class="secondary" id="copy-code" hidden>Copy code</button>
+      <button type="button" class="secondary" id="copy-code" data-copy="activation-code" hidden>Copy code</button>
     </div>
     <p>Save this one-time code for the client’s first launch. It appears here once.</p>
-    <p id="copy-status" class="visually-hidden" role="status"></p>
   </section>
   {% endif %}
-  <section class="surface create-license">
-    <form method="post" action="/licenses" class="create-form">
+  <dialog class="backup-dialog" id="new-license" aria-labelledby="new-title">
+    <form method="post" action="/licenses" class="backup-form create-form">
+      <h2 id="new-title">New client license</h2>
+      <p>Save the one-time activation code after creating the license.</p>
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="field">
-        <label for="client-label">Client label</label>
-        <input id="client-label" name="label" autocomplete="off" required placeholder="Shop or company name">
+        <label for="client-label">Client name</label>
+        <input id="client-label" name="label" maxlength="100" autocomplete="off" required placeholder="Shop or company name" autofocus>
       </div>
-      <button type="submit" class="primary">Create license</button>
+      <div class="backup-footer">
+        <button type="button" class="secondary" data-close>Cancel</button>
+        <button type="submit" class="primary">Create license</button>
+      </div>
     </form>
-  </section>
+  </dialog>
   <section class="surface licenses" aria-labelledby="licenses-title">
     <div class="table-heading">
-      <h2 id="licenses-title">Installations</h2>
+      <h2 id="licenses-title">Installations <small id="result-count"></small></h2>
+      <label class="search-box" hidden>{{ icon('search') }}<input type="search" id="client-search" aria-label="Search clients or users" placeholder="Search client or user" autocomplete="off"></label>
       <select id="payment-filter" aria-label="Filter by monthly payment status" hidden>
         {% for status in ['All clients', 'Overdue', 'Due today', 'Due soon', 'Upcoming', 'Set date', 'Awaiting activation'] %}
         <option value="{{ status }}">{{ status }}</option>
         {% endfor %}
       </select>
-      <button type="button" class="secondary" id="refresh-licenses" hidden>Refresh</button>
-      <p id="refresh-status" class="visually-hidden" role="status"></p>
+      <button type="button" class="secondary" id="refresh-licenses" hidden>{{ icon('refresh') }} Refresh</button>
     </div>
     <div class="table-scroll" role="region" aria-labelledby="licenses-title" tabindex="0">
       <table>
         <thead>
           <tr>
             <th scope="col">Client</th>
-            <th scope="col">Activation</th>
             <th scope="col">Monthly payment</th>
             <th scope="col">Software</th>
-            <th scope="col">Last user</th>
-            <th scope="col">Last seen</th>
+            <th scope="col">Last activity · PKT</th>
             <th scope="col">Access</th>
+            <th scope="col"><span class="visually-hidden">Manage</span></th>
           </tr>
         </thead>
         <tbody id="license-rows">
           {% for row in rows %}
           {% set schedule = row.schedule %}
-          <tr id="license-{{ row.id }}" data-payment="{{ schedule.status if schedule else ('Set date' if row.has_device else 'Awaiting activation') }}">
+          <tr id="license-{{ row.id }}" data-online="{{ 'yes' if row.online else 'no' }}" data-payment="{{ schedule.status if schedule else ('Set date' if row.has_device else 'Awaiting activation') }}">
             <th scope="row" aria-labelledby="license-client-{{ row.id }}">
-              <span id="license-client-{{ row.id }}" class="client-label">{{ row.label }}</span>
-              <details class="device-actions delete-license">
-                <summary class="secondary" aria-label="Delete license for {{ row.label }}">Delete license</summary>
-                <form action="/licenses/{{ row.id }}/delete" method="post">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <p id="delete-license-{{ row.id }}">Delete the license for {{ row.label }}? Its activation code and access for any linked device will be revoked. A connected desktop stops on its next check.</p>
-                  <button type="submit" class="secondary" aria-describedby="delete-license-{{ row.id }}">Confirm delete</button>
-                </form>
-              </details>
+              <div class="client-identity">
+                <span class="monogram hue-{{ row.color }}" aria-hidden="true">{{ row.initials }}</span>
+                <div dir="auto">
+                  <span id="license-client-{{ row.id }}" class="client-label">{{ row.label }}</span>
+                  <span class="detail activation-info" dir="ltr"><span>{{ 'Activated' if row.has_device else 'Awaiting activation' }}</span>
+                    {% if schedule %}<time title="First activation" datetime="{{ schedule.start }}">{{ schedule.start.strftime('%d %b %Y') }}</time>{% endif %}
+                  </span>
+                </div>
+              </div>
             </th>
-            <td data-label="Activation">
-              <span>{{ 'Activated' if row.has_device else 'Awaiting activation' }}</span>
-              {% if schedule %}
-              <time class="detail" title="First activation" datetime="{{ schedule.start }}">{{ schedule.start.strftime('%d %b %Y') }}</time>
-              {% endif %}
-            </td>
             <td data-label="Monthly payment" class="billing">
               {% if schedule %}
               <div>
@@ -176,24 +251,30 @@
               {% if row.state_label %}<span class="detail">{{ row.state_label }}</span>{% endif %}
               {% else %}–{% endif %}
             </td>
-            <td data-label="Last user">{{ row.username or '–' }}</td>
-            <td data-label="Last seen">
+            <td data-label="Last activity">
+              <span class="last-user">{{ row.username or '–' }}</span>
               {% if row.seen_iso %}
-              <time datetime="{{ row.seen_iso }}">{{ row.seen_display }}</time>
-              {% else %}–{% endif %}
+              <time class="detail" datetime="{{ row.seen_iso }}">{{ row.seen_display }} PKT</time>
+              {% endif %}
             </td>
             <td class="access" data-label="Access">
               <form action="/licenses/{{ row.id }}/access" method="post" class="toggle-form">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="enabled" value="{{ 'false' if row.enabled else 'true' }}">
+                <input type="hidden" name="expected_version" value="{{ row.version }}">
                 <button type="submit" class="access-toggle" role="switch" aria-checked="{{ 'true' if row.enabled else 'false' }}" aria-label="Software access for {{ row.label }}">
+                  {{ icon('lock') }}{{ icon('unlock') }}
+                  <span class="access-label">{{ 'Enabled' if row.enabled else 'Disabled' }}</span>
                   <span class="switch-track" aria-hidden="true"></span>
-                  <span aria-hidden="true">{{ 'On' if row.enabled else 'Off' }}</span>
                 </button>
               </form>
-              {% if row.pending_label %}
-              <span class="detail pending">{{ row.pending_label }}</span>
-              {% endif %}
+              <span class="detail pending" {% if not row.pending_label %}hidden{% endif %}>{{ row.pending_label or '' }}</span>
+            </td>
+            <td class="manage">
+              <button type="button" class="secondary more" data-open="manage-{{ row.id }}" aria-label="Manage {{ row.label }}" aria-haspopup="dialog">{{ icon('more') }}</button>
+              <dialog class="backup-dialog" id="manage-{{ row.id }}" aria-labelledby="manage-title-{{ row.id }}">
+              <div class="backup-form">
+              <h2 id="manage-title-{{ row.id }}">{{ row.label }}</h2>
               <details class="device-actions">
                 <summary>{{ 'Replace device' if row.has_device else 'Replace activation code' }}</summary>
                 <form action="/licenses/{{ row.id }}/replace" method="post">
@@ -202,17 +283,33 @@
                   <button type="submit" class="secondary">Generate replacement code</button>
                 </form>
               </details>
+              <details class="device-actions delete-license">
+                <summary>Delete license</summary>
+                <form action="/licenses/{{ row.id }}/delete" method="post">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <p>Delete the license for {{ row.label }}? This revokes the activation code and device access on the next check.</p>
+                  <button type="submit" class="secondary">Confirm delete</button>
+                </form>
+              </details>
+              <div class="backup-footer"><button type="button" class="secondary" data-close>Close</button></div>
+              </div>
+              </dialog>
             </td>
           </tr>
           {% else %}
-          <tr><td colspan="7" class="empty">No client licenses yet.</td></tr>
+          <tr><td colspan="6" class="empty">No client licenses yet. Choose New license to add your first client.</td></tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
-    <p class="empty" id="no-payments" role="status" hidden>No clients match this filter.</p>
+    <p class="empty" id="no-payments" role="status" hidden>No clients match. <button class="secondary" id="clear-filters">Clear filters</button></p>
+    <footer class="list-footer">
+    <span id="refresh-status" role="status"></span>
+    <details><summary>How payments and access work</summary>
     <p class="presence-note">Payments are due monthly from first activation (Pakistan time). Due soon means within 7 days. Mark paid advances one month. Access is controlled manually.</p>
     <p class="presence-note">Running means the app checked in recently. Closed means it reported closing. After 90 seconds without an update, the status changes to No signal. Older versions report a connection only.</p>
+    </details>
+    </footer>
   </section>
 </main>
 {% endblock %}

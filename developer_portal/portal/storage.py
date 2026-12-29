@@ -3,12 +3,14 @@
 import ast
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from pprint import pformat
 
 from filelock import FileLock
 
+from .security import digest
 from .store import PortalState
 
 STATE_FILENAME = "portal_state.py"
@@ -84,21 +86,60 @@ class LocalFile:
                             pass
                 result, updated = apply_change(content, operation, legacy=legacy)
                 if updated is not None:
-                    self._replace(updated)
+                    replace_private(self.path, updated)
                 return result
         except OSError:
             raise StorageError("Could not access the portal state file.") from None
 
-    def _replace(self, content):
-        stream = tempfile.NamedTemporaryFile(
-            dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp", delete=False
-        )
-        temporary = Path(stream.name)
+
+def replace_private(path, content):
+    stream = tempfile.NamedTemporaryFile(
+        dir=path.parent, prefix=path.name + ".", suffix=".tmp", delete=False
+    )
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class DeveloperPassword:
+    """Read and update the verifier under the same lock as portal sessions."""
+
+    def __init__(self, state_path, initial_login, configured_hash):
+        self.provisioned = initial_login is not None
+        self.path = (initial_login.with_name("server.json") if self.provisioned
+                     else state_path.with_name(state_path.name + ".password.json"))
+        self.configured_hash = configured_hash
+        self.source = digest(configured_hash)
+
+    def read(self):
         try:
-            with stream:
-                stream.write(content)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, self.path)
-        finally:
-            temporary.unlink(missing_ok=True)
+            data = json.loads(self.path.read_bytes())
+            if not isinstance(data, dict) or not re.fullmatch(r"[0-9a-f]{32}\$[0-9a-f]{64}", data["password_hash"]):
+                raise ValueError
+            if self.provisioned:
+                if not data.get("signing_key"):
+                    raise ValueError
+            elif data["source"] != self.source:
+                # A deliberate external reset supersedes a browser change.
+                data.update(source=self.source, password_hash=self.configured_hash)
+                data.pop("pending", None)
+            if "factor" in data and (not isinstance(data["factor"], dict)
+                                     or not {"secret", "recovery", "last"} <= data["factor"].keys()
+                                     or not data.get("generation")):
+                raise ValueError
+            return data
+        except FileNotFoundError:
+            if self.provisioned:
+                raise StorageError("Missing portal credentials.") from None
+            return {"source": self.source, "password_hash": self.configured_hash}
+        except (ValueError, KeyError, TypeError):
+            raise StorageError("Invalid portal credentials.") from None
+
+    def save(self, data):
+        replace_private(self.path, json.dumps(data).encode("utf-8"))

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+import pyotp
 
 from portal import config, security
 from portal.app import create_app
@@ -76,3 +77,30 @@ class ContainerTests(unittest.TestCase):
             with TestClient(worker(), base_url=ORIGIN) as restarted:
                 restarted.cookies.set("__Host-fm_portal_session", cookie)
                 self.assertEqual(restarted.get("/").url.path, "/")
+                new_password = "a temporary test password"
+                response = restarted.post("/account/password", headers={"Origin": ORIGIN}, data={
+                    "csrf_token": restarted.cookies["__Host-fm_portal_csrf"], "current_password": password,
+                    "new_password": new_password, "confirm_password": new_password,
+                })
+                self.assertTrue(response.json()["changed"])
+            updated = provision(root, ORIGIN)
+            self.assertEqual(updated["signing_key"], credentials["signing_key"])
+            self.assertTrue(security.check_password(new_password, updated["password_hash"]))
+            self.assertFalse(security.check_password(password, updated["password_hash"]))
+            self.assertFalse(initial.exists())
+            with TestClient(worker(), base_url=ORIGIN) as web:
+                web.get("/login")
+                self.assertEqual(login(new_password).url.path, "/")
+                def setup(**fields):
+                    return web.post("/account/two-step", headers={"Origin": ORIGIN}, data={
+                        "csrf_token": web.cookies["__Host-fm_portal_csrf"], **fields,
+                    }).json()
+                challenge = setup(action="begin", current_password=new_password)
+                self.assertTrue(setup(action="enable", code=pyotp.TOTP(challenge["key"]).now())["changed"])
+            persisted = provision(root, ORIGIN)
+            self.assertEqual(persisted["signing_key"], credentials["signing_key"])
+            self.assertNotIn(challenge["codes"][0], json.dumps(persisted))
+            with TestClient(worker(), base_url=ORIGIN) as web:
+                web.get("/login")
+                self.assertEqual(login(new_password).status_code, 401)
+                self.assertFalse(initial.exists())

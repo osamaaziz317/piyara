@@ -99,6 +99,14 @@ On a server with a persistent disk, set `PORTAL_STATE_FILE` to the absolute path
 
 ## Developer login and signing keys
 
+Use **Change password** at the top of the portal. Enter your current password and confirm the new one (12 to 256 characters). A successful change signs out every developer session. The client licenses, payment dates and signing key stay unchanged. The signing key backup uses its own recovery password.
+
+To enable **Two-step**, confirm your password, scan the QR code in your authenticator app and save all six recovery codes in a safe place. Finish setup with an app code within ten minutes. The portal then signs you out everywhere. Wait for the next code to sign in. Each code works once. If you lose your phone, use a recovery code to sign in and another to turn off two-step login, then pair your replacement phone. Password changes also require a fresh code while two-step login is on.
+
+The portal limits sign-in attempts across all workers for this single developer account. After five attempts in one minute or twelve in five minutes, wait for the interval shown on the form. Successful authentication clears the count. Account settings have a separate limit.
+
+Railway and locally provisioned installations keep the password hash, authenticator secret and recovery code hashes in the private `server.json` file. Installations configured with environment variables use a private `.password.json` file beside the state file. Protect and preserve these files with the volume. Replacing the configured password hash and restarting all workers on an environment-configured installation resets the password while keeping two-step login in place. Client JSON exports exclude these credentials.
+
 Railway keeps its own credentials on the mounted volume. For a separately managed installation, supply both private environment variables together. Never reuse credentials that have been published in a repository.
 
 - `python -B -m portal admin developer` prompts for a password. Set `PORTAL_ADMIN_PASSWORD_HASH` to the resulting hash. Changing it invalidates existing sessions.

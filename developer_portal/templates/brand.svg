@@ -1,0 +1,13 @@
+<svg class="fm-symbol" aria-hidden="true" viewBox="0 0 96 96" fill="none">
+  <defs>
+    <linearGradient id="cobalt" x1=".25" y1="0" x2=".8" y2="1">
+      <stop stop-color="#508fff"/><stop offset=".56" stop-color="#295de3"/><stop offset="1" stop-color="#183bbf"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="#ceffff"/><stop offset=".48" stop-color="#79afff"/><stop offset="1" stop-color="#426bff"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="94" height="94" rx="24" fill="url(#cobalt)" stroke="url(#edge)" stroke-width="1.5"/>
+  <path d="M21 25H55V36H32V45H48V56H32V73H21ZM63 25H74L59 73H48Z" fill="white"/>
+  <path d="M77 35H85L73 73H65Z" fill="#95e2ff"/>
+</svg>

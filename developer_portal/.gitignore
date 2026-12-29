@@ -3,6 +3,8 @@
 data/
 portal-state.txt*
 portal_state.py*
+*.password.json*
+*.attempts.json*
 *.fmkey
 recovery-recipient.json
 *.dpapi

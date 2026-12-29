@@ -4,7 +4,7 @@ import hmac
 import os
 import re
 import secrets
-from datetime import UTC, date
+from datetime import date, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -17,8 +17,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, StringConstraints
 
-from . import backup, config, recovery, security, store
-from .storage import STATE_FILENAME, LocalFile, StorageError
+from . import backup, config, guard, recovery, security, store
+from .storage import STATE_FILENAME, DeveloperPassword, LocalFile, StorageError
 
 PORTAL_ROOT = Path(__file__).resolve().parents[1]
 TOKEN_PATTERN = r"^[A-Za-z0-9_-]{43,128}$"
@@ -87,6 +87,13 @@ def payment_schedule(billing, today):
     }
 
 
+def pending_access(row):
+    if row["installation_id"] is not None and (
+        row["applied_version"] != row["version"] or row["applied_enabled"] != row["enabled"]
+    ):
+        return "Unlock pending" if row["enabled"] else "Lock pending"
+
+
 def display_licenses(licenses):
     states = {"login": "At login", "signed_in": "Signed in", "locked": "Locked"}
     today = store.billing_today()
@@ -109,20 +116,22 @@ def display_licenses(licenses):
             software, state = "No signal", "Offline or closed"
         else:
             software = "Waiting for first check"
-        pending = has_device and (
-            license["applied_version"] != license["version"] or license["applied_enabled"] != enabled
-        )
+        words = license["label"].split()
+        initials = words[0][0] + words[-1][0] if len(words) > 1 else license["label"][:2]
         rows.append({
+            "initials": initials.upper()[:2],
+            "color": int(security.digest(license["label"])[:8], 16) % 6,
             "id": str(license["id"]),
             "label": license["label"],
             "username": license["username"],
             "online": online,
             "software": software,
             "seen_iso": seen.isoformat() if seen else None,
-            "seen_display": seen.astimezone(UTC).strftime("%d %b %Y, %H:%M UTC") if seen else None,
+            "seen_display": seen.astimezone(timezone(timedelta(hours=5))).strftime("%d %b %Y, %I:%M %p") if seen else None,
+            "version": license["version"],
             "state_label": state,
             "enabled": enabled,
-            "pending_label": ("Unlock pending" if enabled else "Lock pending") if pending else None,
+            "pending_label": pending_access(license),
             "has_device": has_device,
             "schedule": payment_schedule(license.get("billing"), today),
         })
@@ -140,10 +149,16 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
     key = security.signing_key(signing_key)
     public_key = security.encode(key.public_key().public_bytes_raw())
     admin_username, password_hash = store.developer_credentials()
-    account = security.digest(admin_username + ":" + password_hash)
 
     path = state_path or os.getenv("PORTAL_STATE_FILE") or PORTAL_ROOT / "data" / STATE_FILENAME
     local_file = LocalFile(path)
+    passwords = DeveloperPassword(local_file.path, initial_login, password_hash)
+
+    limits = guard.AttemptLimit(local_file.path)
+
+    def account_id(data):
+        return guard.account(admin_username, data)
+
     if local_file.path.is_relative_to((PORTAL_ROOT / "static").resolve()):
         raise RuntimeError("The portal state file must be outside the public static folder.")
 
@@ -224,6 +239,7 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
     @app.exception_handler(ExpiredLoginForm)
     async def expired_login(request, error):
         return page(request, "login.html", {
+            "two_step": "factor" in passwords.read(),
             "error": "Your sign-in form expired. " + error.reason,
             "login_url": origin + "/login",
         }, 403)
@@ -246,7 +262,7 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
     def signed_in_developer(request, state):
         token = request.cookies.get(session_cookie, "")
         if re.fullmatch(TOKEN_PATTERN, token):
-            username = state.session_developer(token, account)
+            username = state.session_developer(token, account_id(passwords.read()))
             if username == admin_username:
                 return username
         raise HTTPException(303, headers={"Location": "/login"})
@@ -307,7 +323,7 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
 
     @app.get("/login")
     def login_page(request: Request):
-        return page(request, "login.html", {"username": ""})
+        return page(request, "login.html", {"username": "", "two_step": "factor" in passwords.read()})
 
     @app.post("/login")
     def login(
@@ -315,12 +331,35 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
         username: Annotated[str, Form(max_length=80)],
         password: Annotated[str, Form(max_length=256)],
         form: CheckForm,
+        code: Annotated[str, Form(max_length=32)] = "",
     ):
         username = username.strip().lower()
-        saved_hash = password_hash if username == admin_username else None
-        if not security.check_password(password, saved_hash):
-            return page(request, "login.html", {"username": username, "error": "Username or password is incorrect."}, 401)
-        token = local_file.run(lambda state: state.create_session(username, account))
+        wait, data = local_file.run(lambda _: (limits.reserve("login"), passwords.read()))
+        context = {"username": username, "two_step": "factor" in data}
+        if wait:
+            context["error"] = f"Too many attempts. Try again in {wait} seconds."
+            response = page(request, "login.html", context, 429)
+            response.headers["Retry-After"] = str(wait)
+            return response
+        saved_hash = data["password_hash"] if username == admin_username else None
+
+        def start_session(state):
+            current = passwords.read()
+            if account_id(data) != account_id(current):
+                return None
+            if "factor" in current:
+                if not guard.verify(current["factor"], code):
+                    return None
+                passwords.save(current)
+            limits.clear("login")
+            return state.create_session(username, account_id(current))
+
+        # Keep expensive password checks outside the file lock used by desktop heartbeats.
+        token = local_file.run(start_session) if security.check_password(password, saved_hash) else None
+        if not token:
+            context["error"] = ("Check your username and password, then enter a fresh code." if context["two_step"]
+                                else "Username or password is incorrect.")
+            return page(request, "login.html", context, 401)
         if initial_login is not None:
             # The owner already has a copy. Retain just the password hash on the volume.
             initial_login.unlink(missing_ok=True)
@@ -328,6 +367,89 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
         set_cookie(response, session_cookie, token)
         set_cookie(response, csrf_cookie, secrets.token_urlsafe(32))
         return response
+
+    def authorize_settings(request, password):
+        def reserve(state):
+            signed_in_developer(request, state)
+            wait = limits.reserve("settings")
+            if wait:
+                raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds.",
+                                    headers={"Retry-After": str(wait)})
+            return passwords.read()["password_hash"]
+
+        verifier = local_file.run(reserve)
+        if password is not None and not security.check_password(password, verifier):
+            raise HTTPException(400, "Your current password is incorrect.")
+
+    def settings_changed():
+        response = JSONResponse({"changed": True})
+        response.delete_cookie(session_cookie, secure=secure, httponly=True, samesite="strict")
+        set_cookie(response, csrf_cookie, secrets.token_urlsafe(32))
+        return response
+
+    def verify_code(data, code):
+        if not guard.verify(data["factor"], code):
+            raise HTTPException(400, "Enter a fresh authenticator code or an unused recovery code.")
+
+    @app.post("/account/password")
+    def change_password(
+        request: Request, form: CheckForm,
+        current_password: Annotated[str, Form(max_length=256)],
+        new_password: Annotated[str, Form(max_length=256)],
+        confirm_password: Annotated[str, Form(max_length=256)],
+        code: Annotated[str, Form(max_length=32)] = "",
+    ):
+        if len(new_password) < 12 or not new_password.strip():
+            raise HTTPException(400, "Use 12 to 256 characters for the new password.")
+        if new_password != confirm_password:
+            raise HTTPException(400, "The new passwords do not match.")
+        if current_password == new_password:
+            raise HTTPException(400, "Choose a different password.")
+        authorize_settings(request, current_password)
+        updated = security.password_hash(new_password)
+
+        def save(state):
+            signed_in_developer(request, state)
+            data = passwords.read()
+            if "factor" in data:
+                verify_code(data, code)
+            data.pop("pending", None)
+            data["password_hash"] = updated
+            limits.clear("settings")
+            passwords.save(data)
+
+        local_file.run(save)
+        return settings_changed()
+
+    @app.post("/account/two-step")
+    def two_step(request: Request, form: CheckForm,
+                 action: Annotated[Literal["begin", "enable", "disable"], Form()],
+                 current_password: Annotated[str, Form(max_length=256)] = "",
+                 code: Annotated[str, Form(max_length=32)] = ""):
+        # Confirmation is bound to the session that just supplied the password.
+        authorize_settings(request, None if action == "enable" else current_password)
+
+        def update(state):
+            signed_in_developer(request, state)
+            data = passwords.read()
+            token = request.cookies[session_cookie]
+            if (action == "disable") != ("factor" in data):
+                raise HTTPException(409, "Settings changed. Reload the page.")
+            result = None
+            if action == "begin":
+                result = guard.begin(data, token, admin_username)
+            elif action == "enable":
+                if not guard.enable(data, token, code):
+                    raise HTTPException(400, "Check the six digits. If 10 minutes have passed, restart setup.")
+            else:
+                verify_code(data, code)
+                del data["factor"]
+                data["generation"] = secrets.token_hex(16)
+            limits.clear("settings")
+            passwords.save(data)
+            return result
+
+        return local_file.run(update) or settings_changed()
 
     @app.post("/logout")
     def logout(request: Request, form: CheckForm):
@@ -346,6 +468,9 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
         def render(state):
             notice_cookie = None
             context = {"developer_username": signed_in_developer(request, state)}
+            factor = passwords.read().get("factor")
+            context["two_step"] = factor is not None
+            context["codes_left"] = len(factor["recovery"]) if factor else 0
             context["key_backup_ready"] = recovery.published_backup(recovery_directory, public_key) is not None
             context["rows"] = display_licenses(state.license_rows())
             context["today"] = store.billing_today()
@@ -433,15 +558,22 @@ def create_app(*, public_origin: str | None = None, state_path: str | Path | Non
 
     @app.post("/licenses/{license_id}/access")
     def update_access(
-        request: Request, license_id: UUID, form: CheckForm, enabled: Annotated[Literal["true", "false"], Form()]
+        request: Request, license_id: UUID, form: CheckForm, enabled: Annotated[Literal["true", "false"], Form()],
+        expected_version: Annotated[int | None, Form(ge=1)] = None,
     ):
         def change_access(state):
             developer = signed_in_developer(request, state)
+            row = state.active(license_id)
+            if row and expected_version is not None and row["version"] != expected_version:
+                raise HTTPException(409, "This license changed. Check its current access and try again.")
             if not state.set_access(license_id, enabled == "true", developer):
                 raise HTTPException(404, "Client license not found.")
+            return {"enabled": row["enabled"], "pending": pending_access(row), "version": row["version"]}
 
-        local_file.run(change_access)
-        return RedirectResponse("/", status_code=303)
+        result = local_file.run(change_access)
+        if request.headers.get("accept") == "application/json":
+            return result
+        return RedirectResponse(f"/#license-{license_id}", status_code=303)
 
     @app.post("/licenses/{license_id}/replace")
     def replace(request: Request, license_id: UUID, form: CheckForm):
