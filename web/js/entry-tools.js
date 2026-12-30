@@ -4,9 +4,8 @@ import { optionList } from './entry-ui.js';
 export function quickExpense(ui, step, day, append) {
   const active = kind => ui.demo.lookup(kind).filter(row => row.active);
   const expenses = active('parties').filter(row => row.accountType === 'Expense');
-  const cash = active('cash');
+  const accounts = [...active('cash'), ...active('banks')];
   const methods = active('methods');
-  const method = methods.find(row => row.name.toLowerCase() === 'cash') || methods[0];
   const create = ui.demo.can('coding','add','parties');
   const form = document.createElement('form');
   form.autocomplete = 'off';
@@ -16,8 +15,8 @@ export function quickExpense(ui, step, day, append) {
       ${create ? '<option value="@new">+ New expense account</option>' : ''}</select></label>
     <label class="field" data-new-account hidden>New expense name<input name="newName" maxlength="160" placeholder="Tea, fuel, wages…"></label>
     <label class="field">Amount<input name="amount" required type="number" min="${step}" step="${step}" inputmode="decimal"></label>
-    <label class="field">Paid from<select name="cashId" required>${optionList(cash, cash[0]?.id, ui)}</select></label>
-    <label class="field">Payment method<select name="methodId" required>${optionList(methods, method?.id,ui)}</select></label>
+    <label class="field">Paid from<select name="cashId" required>${optionList(accounts, null, ui, 'Select cash / bank')}</select></label>
+    <label class="field">Payment method<select name="methodId" required>${optionList(methods, null, ui, 'Select method')}</select></label>
     <label class="field">Note<input name="narration" maxlength="500" dir="auto"></label>
     <p role="alert" class="inline-error" hidden></p>
     <div class="dialog-actions"><button type="submit" class="btn btn-primary">Add to payment voucher</button></div>`;
@@ -91,32 +90,45 @@ export function draftStore(ui, kind, entry) {
   const saved = enabled && ui.demo.entryDraft(kind);
   let version = saved?.version ?? null;
   let timer, pending = Promise.resolve();
-  let failed = false;
-  const status = message => {
+  let generation = 0;
+  const status = (message, saved = false) => {
+    ui.setDraftSaved?.(saved);
     const label = entry.querySelector('[data-draft-status]');
     if (label) label.textContent = message;
   };
   function write(value) {
+    const current = ++generation;
     pending = pending.then(async () => {
-      if (session !== ui.demo.session()?.id || (!value && !version)) return;
+      if (session !== ui.demo.session()?.id) return false;
+      if (!value && !version) return true;
       try {
         version = await ui.demo.saveDraft(kind, version, value);
-        failed = false;
-        status(value ? 'Draft saved' : '');
+        if (session !== ui.demo.session()?.id || current !== generation) return false;
+        if (value && !version) throw new Error('No confirmation received.');
+        status(value ? 'Draft saved · not posted' : '', Boolean(value));
+        return true;
       } catch (error) {
-        failed = true;
-        status('Draft not saved. ' + error.message);
+        if (current === generation) status((value ? 'Draft not saved. ' : 'Draft not discarded. ') + error.message);
+        return false;
       }
     });
     return pending;
   }
   return {
+    enabled,
     recovered: saved?.draft,
     schedule(snapshot) {
       if (!enabled) return;
       clearTimeout(timer);
+      generation++;
       status(snapshot ? 'Saving draft…' : '');
       timer = setTimeout(() => write(snapshot?.() ?? null), 350);
+    },
+    saveNow(snapshot) {
+      if (!enabled) return false;
+      clearTimeout(timer);
+      status('Saving draft…');
+      return write(snapshot());
     },
     async beforePost() {
       clearTimeout(timer);
@@ -128,10 +140,9 @@ export function draftStore(ui, kind, entry) {
       version = null;
       status('');
     },
-    async discard() {
+    discard() {
       clearTimeout(timer);
-      if (enabled) await write(null);
-      return !failed;
+      return enabled ? write(null) : true;
     }
   };
 }
