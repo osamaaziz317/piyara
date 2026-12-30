@@ -78,7 +78,7 @@ export const faq = [
   },
   {
     question: 'How do I correct a voucher without losing my place?',
-    answer: 'Open Party ledger in another tab. Double-click a row or click its voucher number. Press F4 to edit and F6 to save and return. A dot on a tab marks unsaved work. Finish an open entry of the same type before editing another one.',
+    answer: 'Open Party ledger in another tab. Double-click a row or click its voucher number. Press F4 to edit and F6 to save and return. A dot marks unfinished work. Use Save draft & close to resume later without posting. Each user has one draft per transaction type.',
     urdu: 'دوسرے ٹیب میں پارٹی لیجر کھولیں۔ لائن پر دو بار یا واؤچر نمبر پر ایک بار کلک کریں۔ تبدیلی کے لیے F4 اور محفوظ کر کے واپس آنے کے لیے F6 دبائیں۔ ٹیب پر نقطہ ادھوری انٹری کی نشانی ہے۔',
   },
   {

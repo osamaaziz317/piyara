@@ -334,12 +334,14 @@
   .register-form .entry-voucher-line::before { content:counter(line); color:var(--muted); font-size:12px; text-align:center; }
   .register-form .entry-voucher-line:focus-within { background:#eaf3ff; }
   .register-form .entry-voucher-line > .form-grid { display:contents; }
-  .register-form .entry-voucher-line .field { grid-column:auto; }
+  .register-form .entry-voucher-line .field { grid-column:auto; align-self:stretch; }
   .register-form .entry-voucher-line .field > span:first-child { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
-  .register-form .entry-voucher-line :is(.entry-select,textarea,input[type=text],.btn-icon) { height:29px; min-height:29px; font-size:12px; border-radius:4px; padding:3px 5px; }
-  .register-form .entry-voucher-line [data-selection], .register-form .entry-voucher-line [data-selection] * { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
-  .register-form .entry-voucher-line [data-selection] .entry-names { display:flex; gap:4px; align-items:center; }
-  .register-form .entry-voucher-line [data-selection] .entry-urdu { font-size:12px; }
+  .register-form .entry-voucher-line :is(.entry-select,textarea,input[type=text],.btn-icon) { min-height:29px; font-size:12px; border-radius:4px; padding:3px 5px; }
+  .register-form .entry-voucher-line :is(textarea,input[type=text],.btn-icon) { height:29px; }
+  .register-form .entry-voucher-line .field > :is(.entry-select,textarea,input[type=text]) { flex:1 0 auto; }
+  .register-form .entry-voucher-line [data-selection] { white-space:normal; overflow-wrap:anywhere; }
+  .register-form .entry-voucher-line [data-selection] .entry-urdu { font-size:13px; line-height:1.7; }
+  .register-form .entry-voucher-line .entry-select > svg { flex:none; }
   .register-form .entry-voucher-line [name=amount] { font-weight:650; text-align:right; }
   .register-form .entry-voucher-line .btn-icon { grid-column:8; grid-row:1; width:28px; }
   .register-form .entry-party-summary { padding:4px 8px; font-size:12px; margin-top:2px; }

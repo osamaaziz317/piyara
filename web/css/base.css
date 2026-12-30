@@ -192,6 +192,10 @@ kbd { display: inline-block; font: 600 10px/1.6 var(--font); color: #65768c; bac
 .dialog-header { position: sticky; z-index: 1; top: 0; display: flex; align-items: center; justify-content: space-between; padding: 11px 16px 11px 20px; background: white; border-bottom: 1px solid var(--line); }
 .dialog-body { padding: 17px 20px 20px; }
 .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.tab-close-options { display:grid; gap:9px; grid-template-columns:repeat(auto-fit,minmax(min(195px,100%),1fr)); }
+.tab-close-options p { grid-column:1/-1; margin:0 0 7px; color:var(--muted); line-height:1.55; }
+.tab-close-options .btn { justify-content:center; min-height:42px; }
+.tab-close-options [data-choice=discard] { color:var(--red); }
 .password-change-form { display: grid; gap: 12px; }
 .password-change-form .dialog-actions { margin-top: 2px; }
 #toasts { position: fixed; bottom: 18px; right: 18px; z-index: 100; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }

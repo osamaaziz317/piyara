@@ -174,7 +174,8 @@ function journalFields(ui, kind, record, step) {
       return `${lookup(payment ? "Paid to" : "Received from", "partyId", payment ? "payees" : "parties", {
         placeholder: payment ? "Search party or salesman accounts" : "Search party accounts"
       })}${amount}
-        ${lookup("Cash or bank account", "cashId", "settlement")}${lookup("Payment method", "methodId", "methods")}${reference}${noteField(ui, record.narration)}${previewPanel(kind, record)}`;
+        ${lookup("Cash or bank account", "cashId", "settlement", { placeholder: "Select cash / bank" })}
+        ${lookup("Payment method", "methodId", "methods", { placeholder: "Select method" })}${reference}${noteField(ui, record.narration)}${previewPanel(kind, record)}`;
     case "journal":
       return `${lookup("Debit account", "debitId", "ledger")}${lookup("Credit account", "creditId", "ledger")}${amount}${reference}${noteField(ui, record.narration)}`;
     case "transfer":
@@ -545,7 +546,7 @@ function renderDocument(section, kind, ui) {
     const warehouses = trade ? rowsFor(ui, "warehouses", record.warehouseId) : [];
     const currentWarehouse = record.warehouseId || warehouses[0]?.id;
     const currentCash = trade ? record.cashId || rowsFor(ui, "settlement")[0]?.id : null;
-    const cash = register ? rowsFor(ui, "cash")[0] : null;
+    const receiptCash = kind === "receipt" ? rowsFor(ui, "cash")[0] : null;
     const cashMethod = register ? rowsFor(ui, "methods").find(row => row.name.trim().toLowerCase() === "cash") : null;
     const lookup = (label, name, collection, value, options = {}) => lookupControl(
       ui, label, name, value, rowsFor(ui, collection, value), options
@@ -605,6 +606,7 @@ function renderDocument(section, kind, ui) {
           <button type="button" class="btn btn-ghost" data-action="today">Today</button>
           ${kind === "payment" ? '<button type="button" class="btn btn-secondary" data-action="expense">Quick expense</button>' : ""}
           <small role="status" data-draft-status></small>
+          ${drafts.enabled ? '<button type="button" class="btn btn-secondary" data-action="draft" disabled>Save draft &amp; close</button>' : ""}
         </div>
         <div class="entry-form-grid form-grid entry-document-fields">
           ${entryField(ui, trade ? "Invoice number" : "Voucher number", "number", number, { readOnly: true })}
@@ -720,7 +722,11 @@ function renderDocument(section, kind, ui) {
       input.value = row.id;
       control.title = [row.name, row.urdu].filter(Boolean).join(" · ");
       control.querySelector("[data-selection]").innerHTML = bilingual(row, ui);
-      control.querySelector("button").removeAttribute("aria-invalid");
+      const button = control.querySelector("button");
+      if (button.hasAttribute("aria-invalid")) {
+        button.removeAttribute("aria-invalid");
+        errors(errorLine, "");
+      }
     }
 
     function pick(control) {
@@ -748,6 +754,7 @@ function renderDocument(section, kind, ui) {
             if (row.accountType === "Cash" && cashMethod) setSelection(method, cashMethod);
             else if (method.querySelector("input").value === cashMethod?.id) {
               method.querySelector("input").value = "";
+              method.removeAttribute("title");
               method.querySelector("[data-selection]").textContent = "Select method";
             }
           }
@@ -930,8 +937,8 @@ function renderDocument(section, kind, ui) {
         row.className = "entry-voucher-line";
         row.setAttribute("data-voucher-line", "");
         row.toggleAttribute("data-saved-line", Boolean(line.total != null || Object.keys(line).length));
-        if (register && !row.hasAttribute("data-saved-line") && cash) {
-          line = {cashId:cash.id, methodId:cashMethod?.id};
+        if (receiptCash && !row.hasAttribute("data-saved-line")) {
+          line = {cashId:receiptCash.id, methodId:cashMethod?.id};
         }
         row.innerHTML = `<div class="entry-form-grid form-grid">${journalFields(ui, kind, line, step)}</div>
           <button type="button" class="btn btn-ghost btn-icon" data-action="line-remove" aria-label="Remove voucher line">${icon(ui, "x", 16)}</button>`;
@@ -1117,6 +1124,7 @@ function renderDocument(section, kind, ui) {
 
     async function save(withPrint = false) {
       if (submitting || stale) return;
+      form.querySelector("[data-picker][aria-invalid]")?.removeAttribute("aria-invalid");
       errors(errorLine, "");
       const dateValue = parseEntryDate(get("date").value);
       normalizeDateInput(get("date"));
@@ -1230,7 +1238,8 @@ function renderDocument(section, kind, ui) {
         trackDraft();
       },
       save: () => save(),
-      "save-print": () => save(true)
+      "save-print": () => save(true),
+      draft: () => ui.closeAsDraft()
     };
     form.addEventListener("click", event => {
       const control = event.target.closest("[data-picker], [data-line-item], [data-action]");
@@ -1294,11 +1303,12 @@ function renderDocument(section, kind, ui) {
       const input = event.target;
       if (register && input.name === "amount") {
         const row = input.closest("[data-voucher-line]");
-        if (row.querySelector('[name="cashId"]').value && row.querySelector('[name="methodId"]').value) {
-          event.preventDefault();
-          if (input.reportValidity()) row.querySelector('[name="narration"]').focus();
-          return;
-        }
+        event.preventDefault();
+        if (!input.reportValidity()) return;
+        if (!row.querySelector('[name="cashId"]').value) return pick(row.querySelector('[data-picker="cashId"]'));
+        if (!row.querySelector('[name="methodId"]').value) return pick(row.querySelector('[data-picker="methodId"]'));
+        row.querySelector('[name="narration"]').focus();
+        return;
       }
       if (trade && (input.matches('[data-line-input="discountPercent"]') || ((trade.damaged || !discounts?.checked) && input.matches('[data-line-input="rate"]')))) {
         event.preventDefault();
@@ -1346,15 +1356,22 @@ function renderDocument(section, kind, ui) {
             [input.dataset.lineInput,parseGroupedNumber(input.value)]))
         }))};
     }
-    function trackDraft() {
-      if (editor.form !== form || submitting || stale) return;
-      const dirty = editor.original !== editor.data();
+    function markDirty(dirty) {
+      const button = form.querySelector('[data-action="draft"]');
+      if (button) button.disabled = !dirty;
       ui.setDirty?.(dirty);
+    }
+    function trackDraft() {
+      if (editor.form !== form || submitting || stale || page.inert) return;
+      const dirty = editor.original !== editor.data();
+      markDirty(dirty);
       drafts.schedule(dirty ? snapshot : null);
     }
 
     editor = {
       form, save, updateTotals, checkDay, expense,
+      busy: () => submitting,
+      saveDraft: () => !submitting && !stale && drafts.saveNow(snapshot),
       addExpense(line) {
         const blank = selectLines().find(emptyVoucherRow);
         if (blank) blank.remove();
@@ -1386,7 +1403,8 @@ function renderDocument(section, kind, ui) {
       notice.hidden = false;
       form.querySelectorAll("input, textarea, select, button:not([data-action=add])").forEach(field => field.disabled = true);
     } else if (draft && draft === drafts.recovered) {
-      ui.setDirty?.(true);
+      markDirty(true);
+      ui.setDraftSaved?.(true);
       form.querySelector("[data-draft-status]").textContent = "Recovered draft · not posted";
     } else if (draft) trackDraft();
     requestAnimationFrame(() => {
@@ -1415,6 +1433,9 @@ function renderDocument(section, kind, ui) {
   const actions = {
     browse,
     preserveEntry: true,
+    busy: () => editor.busy?.(),
+    saveDraft: drafts.enabled ? () => editor.saveDraft?.() : null,
+    discard: () => drafts.discard(),
     search: () => editor.search ? editor.search() : browse(),
     add: newEntry,
     edit: async () => {

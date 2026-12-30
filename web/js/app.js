@@ -429,9 +429,17 @@ function syncNavigation(route) {
   shell.querySelector('[data-mobile]').setAttribute('aria-expanded', 'false');
 }
 
+function updateDraftIndicator() {
+  if (!shell) return;
+  const chip = shell.querySelector('[data-unsaved]');
+  const pending = [...tabs.values()].filter(tab => tab.dirty);
+  chip.hidden = !pending.length;
+  chip.textContent = pending.some(tab => !tab.draftSaved) ? 'Unsaved changes' : 'Draft saved · not posted';
+}
+
 function updateUnsavedStatus() {
   if (!shell) return;
-  shell.querySelector('[data-unsaved]').hidden = ![...tabs.values()].some(tab => tab.dirty);
+  updateDraftIndicator();
   const bar = shell.querySelector('.work-tabs');
   bar.hidden = tabs.size < 2;
   bar.innerHTML = [...tabs.values()].map(({route, dirty}) => `
@@ -450,7 +458,12 @@ function createSection(route, params = {}) {
     go, params, demo, toast, confirm, icon, escape, date, today, modal,
     money: formattedMoney,
     sectionHeadingIcon: `<span class="section-heading-icon">${routeIcon(route, 22)}</span>`,
-    refresh: () => refreshSection(section),
+    refresh: () => !section.closing && refreshSection(section),
+    closeAsDraft: () => closeSection(section, 'draft'),
+    setDraftSaved: saved => {
+      section.draftSaved = saved;
+      if (tabs.get(route) === section) updateDraftIndicator();
+    },
     canRestore: () => canLeaveSection(),
     afterRestore: () => {
       tabs.clear();
@@ -466,6 +479,7 @@ function createSection(route, params = {}) {
     setDirty: dirty => {
       if (section.dirty === Boolean(dirty)) return;
       section.dirty = Boolean(dirty);
+      section.draftSaved = false;
       if (tabs.get(route) === section) updateUnsavedStatus();
     }
   };
@@ -485,7 +499,7 @@ function createSection(route, params = {}) {
 
 function canLeaveSection(section = [...tabs.values()].find(tab => tab.dirty)) {
   if (!section?.dirty) return true;
-  toast(`Save or discard changes in ${label(section.route)} first.`, 'info');
+  toast(`Close the ${label(section.route)} tab with × to choose what to do with your changes.`, 'info');
   return false;
 }
 
@@ -543,15 +557,80 @@ function refreshSection(section) {
   if (section && section === activeSection) return go(section.route, section.params, true);
 }
 
-function closeSection(section = activeSection) {
-  if (!section || section.route === 'dashboard' || !canLeaveSection(section)) return;
-  tabs.delete(section.route);
-  if (section === activeSection) return go([...tabs.keys()].at(-1) || 'dashboard');
-  updateUnsavedStatus();
+function chooseTabClose(section) {
+  const {saveDraft, preserveEntry} = section.actions;
+  const content = element('div', 'tab-close-options', `
+    <p>${saveDraft
+      ? 'A draft reopens the next time you open this tab. Only posting updates your books.'
+      : 'Save your changes or discard them before closing this tab.'}</p>
+    ${saveDraft ? '<button type="button" class="btn btn-primary" data-choice="draft">Save draft &amp; close</button>' : ''}
+    <button type="button" class="btn btn-secondary" data-choice="save">${preserveEntry ? 'Post' : 'Save'} &amp; close</button>
+    <button type="button" class="btn btn-secondary" data-choice="cancel" autofocus>Keep editing</button>
+    <button type="button" class="btn btn-ghost" data-choice="discard">Discard &amp; close</button>`);
+  const {dialog} = modal({title: `Close ${label(section.route)}?`, content});
+  return new Promise(resolve => {
+    content.onclick = event => {
+      const choice = event.target.closest('[data-choice]')?.dataset.choice;
+      if (choice) dialog.close(choice);
+    };
+    dialog.addEventListener('close', () => resolve(dialog.returnValue || 'cancel'), {once:true});
+  });
+}
+
+async function closeSection(section = activeSection, choice) {
+  if (!section || section.route === 'dashboard' || section.closing || tabs.get(section.route) !== section) return false;
+  if (section.actions.busy?.()) {
+    toast('Please wait for the current save to finish.', 'info');
+    return false;
+  }
+  section.closing = true;
+  try {
+    if (section.dirty) {
+      choice ??= await chooseTabClose(section);
+      if (choice === 'cancel' || tabs.get(section.route) !== section) return false;
+      if (choice === 'save') {
+        // Validation needs a mounted form, including when closing a background tab.
+        if (section !== activeSection) await go(section.route);
+        if (activeSection !== section) return false;
+        await section.actions.save?.();
+        if (section.dirty) return false;
+      } else {
+        // Finish date normalization before taking the snapshot. A later blur must
+        // not schedule an autosave that recreates a discarded draft.
+        if (section.node.contains(document.activeElement)) document.activeElement.blur();
+        section.node.inert = true;
+        const done = choice === 'draft' ? await section.actions.saveDraft?.()
+          : !section.actions.discard || await section.actions.discard();
+        if (!done) {
+          toast(`Could not ${choice === 'draft' ? 'save' : 'discard'} the draft. The tab is still open.`, 'error');
+          return false;
+        }
+        if (choice === 'draft') toast(`Draft saved. Open ${label(section.route)} to continue.`);
+      }
+    }
+    if (tabs.get(section.route) !== section) return !tabs.has(section.route);
+    tabs.delete(section.route);
+    if (section === activeSection) await go([...tabs.keys()].at(-1) || 'dashboard');
+    else updateUnsavedStatus();
+    return true;
+  } catch (error) {
+    toast(error.message, 'error');
+    return false;
+  } finally {
+    section.node.inert = false;
+    section.closing = false;
+  }
+}
+
+async function finishOpenTabs() {
+  for (const tab of [...tabs.values()]) {
+    if (tab.dirty && !await closeSection(tab)) return false;
+  }
+  return canLeaveSection();
 }
 
 async function signOut() {
-  if (!canLeaveSection()) return;
+  if (!await finishOpenTabs()) return;
   await demo.signOut();
   renderLogin();
 }
@@ -687,7 +766,7 @@ async function windowAction(action) {
     return;
   }
   if (action === 'close-window') {
-    if (!canLeaveSection()) return;
+    if (!await finishOpenTabs()) return;
     await demo.signOut();
   }
   if (action === 'restore' && document.fullscreenElement) await document.exitFullscreen();
@@ -843,7 +922,7 @@ document.addEventListener('keydown', event => {
   }[action];
   if (!run) return;
   event.preventDefault();
-  if (!event.repeat) run();
+  if (!event.repeat && !activeSection?.closing) run();
 });
 
 for (const name of ['pointerdown', 'keydown']) {

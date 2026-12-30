@@ -58,8 +58,7 @@ function trackFormDraft(form, ui, draftState) {
 function bindForm(form, ui, save, actions = {}, draftState) {
   const openedAt = ui.demo.revision();
   const error = form.querySelector('.inline-error');
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
+  async function submitForm() {
     const submit = form.querySelector('[type=submit]');
     if (submit.disabled) return;
     const dialog = form.closest('dialog');
@@ -80,9 +79,16 @@ function bindForm(form, ui, save, actions = {}, draftState) {
       if (closeButton) closeButton.disabled = false;
       dialog?.removeEventListener('cancel', stopClose);
     }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    submitForm();
   });
   if (actions !== null) {
-    ui.setActions({ refresh: ui.refresh, save: () => form.requestSubmit(), ...actions });
+    ui.setActions({
+      refresh: ui.refresh, save: () => form.reportValidity() && submitForm(),
+      busy: () => form.querySelector('[type=submit]').disabled, ...actions
+    });
     return trackFormDraft(form, ui, draftState);
   }
 }
