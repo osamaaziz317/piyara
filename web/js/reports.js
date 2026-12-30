@@ -96,7 +96,8 @@ function renderPreview(preview, ui, id, title, header, data) {
     tables.push({ count, renderRows });
     return renderRows(0, reportPageSize);
   };
-  preview.innerHTML = header + reportTables[id](ui, data, id === 'profit-loss' ? undefined : paginate) + '</article>';
+  const markup = header + reportTables[id](ui, data, id === 'profit-loss' ? undefined : paginate) + '</article>';
+  preview.innerHTML = markup;
   const containers = preview.querySelectorAll('.report-table-wrap');
   tables.forEach(({ count, renderRows }, index) => {
     const container = containers[index];
@@ -110,6 +111,8 @@ function renderPreview(preview, ui, id, title, header, data) {
     container.after(pagination.root);
     pagination.update(0, pages);
   });
+  // Only reuse the preview when it already contains every row in every table.
+  return tables.every(table => table.count <= reportPageSize) ? markup : null;
 }
 
 function workspace(ui, host, entry, state) {
@@ -206,8 +209,8 @@ function workspace(ui, host, entry, state) {
       });
       if (controls.from && !current.from && !current.to) values.unshift([['Period', 'مدت'], ['All dates', 'تمام تاریخیں']]);
       const header = reportHeader(ui, title, values, wideReports.has(id));
-      renderPreview(preview, ui, id, title[0], header, data);
-      renderedReport = { header, data };
+      const markup = renderPreview(preview, ui, id, title[0], header, data);
+      renderedReport = { header, data, markup };
       preview.hidden = false;
       if (print) print.disabled = false;
     } catch (error) {
@@ -229,7 +232,8 @@ function workspace(ui, host, entry, state) {
     window.addEventListener('afterprint', () => {
       if (document.title === printedTitle) document.title = previous;
     }, { once: true });
-    printRecord(header + reportTables[id](ui, data) + '</article>');
+    renderedReport.markup ??= header + reportTables[id](ui, data) + '</article>';
+    printRecord(renderedReport.markup);
   };
   if (id === 'item-ledger') {
     preview.addEventListener('click', event => {

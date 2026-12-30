@@ -359,7 +359,8 @@ export async function printRecord(markup) {
   document.getElementById("entry-print")?.remove();
   const print = document.createElement("article");
   print.id = "entry-print";
-  print.innerHTML = markup;
+  if (typeof markup === "string") print.innerHTML = markup;
+  else print.append(...markup.cloneNode(true).childNodes);
   document.body.append(print);
   const receipt = print.querySelector(".entry-print-counter-thermal");
   if (receipt) {

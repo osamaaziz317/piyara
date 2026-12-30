@@ -82,7 +82,7 @@ const groups = [
 const rootDefaults = {accounting: 'accounting.ledger', reports: 'reports.financial', setup: 'setup.profile'};
 const categories = new Map(groups.map(group => [group.id, group]));
 const app = document.querySelector('#application');
-const version = '1.3.0';
+const version = '1.3.1';
 const tabs = new Map();
 const desktop = window.fmDesktop || {};
 const isClient = desktop.role === 'client';

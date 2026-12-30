@@ -369,6 +369,8 @@
 .entry-modal-actions { margin-top: 2px; padding-top: 13px; border-top: 1px solid var(--line); }
 .entry-modal-actions [data-action="remove"] { color: var(--red); }
 .entry-detail { min-width: 0; }
+.invoice-page-number { text-align: right; font-size: 11px; margin-bottom: 4px; }
+.entry-detail > .invoice-sheet .invoice-page-number { display: none; }
 .entry-detail-top { display: flex; align-items: baseline; gap: 10px; }
 .entry-details-grid {
   display: grid;
@@ -550,6 +552,10 @@
   body:has(#entry-print) dialog::backdrop { display: none; }
   #entry-print { display: block; color: black; padding: 0; }
   #entry-print .entry-document-lines { min-width: 0; }
+  #entry-print .invoice-sheet + .invoice-sheet { break-before: page; }
+  #entry-print .invoice-sheet .table-wrap { overflow: visible; }
+  #entry-print .invoice-sheet th { position: static; }
+  #entry-print .invoice-sheet :is(tr, .entry-document-totals) { break-inside: avoid; }
   #entry-print .entry-salesman-payments .table-wrap { overflow: visible; }
   #entry-print .entry-salesman-payments table { min-width: 0; }
   #entry-print .entry-salesman-payments tr { break-inside: avoid; }
@@ -575,9 +581,18 @@
   #entry-print .entry-print-inventory.entry-print-compact .entry-document-lines :is(th, td) { padding: 2px 4px; font-size: 10px; line-height: 1.12; }
   #entry-print .entry-print-inventory .entry-document-lines .entry-line-number { width: 32px; min-width: 32px; }
   #entry-print .entry-print-inventory .entry-document-lines .entry-line-number span { min-width: 20px; min-height: 20px; }
-  #entry-print .entry-print-inventory .entry-document-lines .entry-names { line-height: 1.15; }
+  #entry-print .entry-print-inventory .entry-document-lines .entry-names {
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: space-between;
+    column-gap: 6px;
+    line-height: 1.15;
+    overflow-wrap: anywhere;
+  }
   #entry-print .entry-print-inventory .entry-document-lines .entry-names .entry-urdu { font-size: 12px; line-height: 1.35; }
-  #entry-print .entry-print-inventory .entry-document-totals { gap: 2px; margin: 8px 0 10px auto; }
+  #entry-print .entry-print-inventory .entry-document-totals { gap: 2px; margin: 6px 0 5px auto; font-size: 12px; }
+  #entry-print .entry-print-inventory .entry-document-note { margin: 4px 0; font-size: 11px; }
+  #entry-print .entry-print-inventory .entry-print-contact { margin-top: 5px; }
   #entry-print .entry-print-inventory .entry-document-totals > div { padding: 3px 7px; }
   #entry-print .entry-document-total-secondary { color: #333; }
   #entry-print .entry-document-lines tr { break-inside: avoid; }
