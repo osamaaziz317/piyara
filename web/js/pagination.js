@@ -26,7 +26,7 @@ class PaginationControls extends HTMLElement {
 
 customElements.define('fm-pagination-controls', PaginationControls);
 
-export function createPagination(label, onPage) {
+export function createPagination(label, onPage, {exactPages = false} = {}) {
   const root = document.createElement('nav');
   root.className = 'pagination-bar no-print';
   root.setAttribute('aria-label', `${label} pagination`);
@@ -90,7 +90,7 @@ export function createPagination(label, onPage) {
 
   function update(page, pages, {loading = false, detail = ''} = {}) {
     current = page;
-    count = paginationPageLimit(pages);
+    count = exactPages ? Math.max(1, pages) : paginationPageLimit(pages);
     busy = loading;
     const focused = document.activeElement;
     const refocus = (focused === previous && page === 0)

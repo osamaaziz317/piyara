@@ -212,7 +212,7 @@ function renderStatement(page, ui, filters) {
     const requested = pending;
     if (await requested && requested === pending && page.isConnected && !page.closest('[hidden]') &&
         ui.demo.can('reports', 'print') && ui.demo.canReport(report)) {
-      printRecord(preview.innerHTML);
+      printRecord(preview);
     }
   };
   page.querySelector('[data-cash-back]').addEventListener('click', back);

@@ -192,7 +192,7 @@ export function renderPartyLedger(ui) {
     });
     const print = async () => {
       await fonts;
-      if (!page.closest('[hidden]') && page.isConnected && ui.demo.can('accounting', 'print')) printRecord(preview.innerHTML);
+      if (!page.closest('[hidden]') && page.isConnected && ui.demo.can('accounting', 'print')) printRecord(preview);
     };
     page.querySelector('[data-ledger-back]').addEventListener('click', back);
     page.querySelector('[data-ledger-print]')?.addEventListener('click', print);

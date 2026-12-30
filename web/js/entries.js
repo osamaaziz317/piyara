@@ -1,4 +1,5 @@
 import { calculateDocumentTotals } from "./demo.js";
+import { createPagination } from "./pagination.js";
 import { registerCheck, rateHints } from "./accountant.js";
 import { draftStore, workingDate, partyPreview, previewPanel, saveWithWarning, quickExpense } from "./entry-tools.js";
 import { lineDiscountAmount, lineDiscountPercentage, voucherLines, voucherLineTotal } from "./demo-accounting.js";
@@ -196,6 +197,8 @@ function journalFields(ui, kind, record, step) {
 function documentParty(ui, record) {
   if (record.party) return { name: record.party, urdu: record.partyUr || "" };
   const id = record.partyId || record.accountId || record.debitId || record.fromId;
+  if (!id) return null;
+  if (record.printNames) return record.printNames[id];
   return rowsFor(ui, "ledger", id).find(row => String(row.id) === String(id));
 }
 
@@ -241,7 +244,9 @@ function voucherLineMarkup(ui, record) {
   </table></div>`;
 }
 
-function documentMarkup(ui, record, def, options = {}) {
+const billPageSize = 19;
+
+function documentPages(ui, record, def, options = {}) {
   const party = record.voucherLines ? null : documentParty(ui, record);
   const profile = ui.demo.profile();
   const thermalReceipt = options.thermalReceipt === true;
@@ -289,7 +294,7 @@ function documentMarkup(ui, record, def, options = {}) {
     const row = record.printNames ? items.get(id) : rowsFor(ui, collection, id).find(item => String(item.id) === String(id));
     return `<div><dt>${label}</dt><dd>${row ? bilingual(row, ui) : "—"}</dd></div>`;
   }).join("");
-  return `
+  const header = `
     <header class="entry-document-header">
       <div><h2>${ui.escape(profile.name || "FM Solutions")}</h2><p>${kindName} ${urdu(def.urdu, ui)}</p></div>
       <div class="entry-document-ref"><strong>${ui.escape(record.number)}</strong>${statusMarkup(record)}</div>
@@ -304,11 +309,12 @@ function documentMarkup(ui, record, def, options = {}) {
       ${record.quantity ? `<div><dt>Quantity</dt><dd>${ui.escape(record.quantity)}</dd></div><div><dt>Rate</dt><dd>${rate(record.rate)}</dd></div>` : ""}
       ${record.openingType ? `<div><dt>Balance side</dt><dd>${ui.escape(record.openingType)}</dd></div>` : ""}
     </dl>
-    ${voucherLineMarkup(ui, record)}
-    ${lineRows.length ? `<div class="table-wrap"><table class="data-table entry-table entry-document-lines">
+    ${voucherLineMarkup(ui, record)}`;
+  const table = rows => rows.length ? `<div class="table-wrap"><table class="data-table entry-table entry-document-lines">
       <thead><tr><th scope="col">No.</th><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Rate</th>
         ${hasLineDiscount ? `<th scope="col" class="entry-line-discount-col">${isBreakageDocument ? "Commission" : "Discount"} %</th>` : ""}<th scope="col">Total</th></tr></thead>
-      <tbody>${lineRows.join("")}</tbody></table></div>` : ""}
+      <tbody>${rows.join("")}</tbody></table></div>` : "";
+  const totals = `
     <div class="entry-document-totals">
         ${thermalReceipt ? `
           ${hasDiscount ? `<div><span>Subtotal</span><strong>${amount(actualTotal)}</strong></div>
@@ -331,6 +337,19 @@ function documentMarkup(ui, record, def, options = {}) {
       <div><span>Change due</span><strong>${amount(record.change)}</strong></div>` : ""}
     </div>
     ${record.narration ? `<p class="entry-document-note"><strong>Narration</strong><br><span dir="auto">${ui.escape(record.narration)}</span></p>` : ""}`;
+  if (!isInventoryDocument || thermalReceipt || record.kind === "counter") {
+    return [header + table(lineRows) + totals];
+  }
+  const count = Math.max(1, Math.ceil(lineRows.length / billPageSize));
+  return Array.from({length: count}, (_, index) => {
+    const start = index * billPageSize;
+    return `<section class="invoice-sheet">
+      ${header}
+      ${count > 1 ? `<div class="invoice-page-number">Page ${index + 1} of ${count}</div>` : ""}
+      ${table(lineRows.slice(start, start + billPageSize))}
+      ${index === count - 1 ? totals : ""}
+    </section>`;
+  });
 }
 
 function renderDocument(section, kind, ui) {
@@ -350,7 +369,7 @@ function renderDocument(section, kind, ui) {
   let editing = null;
   let lastSaved = null;
   let editor = {};
-  const drafts = draftStore(ui, kind, entry);
+  let drafts;
   const register = ["receipt", "payment"].includes(kind);
   const fromLedger = record => ui.params?.fromLedger && record?.id === ui.params.id;
 
@@ -364,7 +383,7 @@ function renderDocument(section, kind, ui) {
     const contact = [profile.address, profile.phone].filter(Boolean).map(ui.escape).join(" · ");
     const hasLogo = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(profile.logo || "");
     return `<div class="${printClass}">${hasLogo ? `<img class="entry-print-logo" src="${ui.escape(profile.logo)}" alt="">` : ""}
-      ${body || documentMarkup(ui, record, def, { thermalReceipt: kind === "counter" })}${contact ? `<p class="entry-print-contact">${contact}</p>` : ""}</div>`;
+      ${body || documentPages(ui, record, def, { thermalReceipt: kind === "counter" }).join("")}${contact ? `<p class="entry-print-contact">${contact}</p>` : ""}</div>`;
   }
 
   function print(record, prepared) {
@@ -393,10 +412,10 @@ function renderDocument(section, kind, ui) {
     content.className = "entry-detail";
     const posted = record.status !== "cancelled";
     const thermal = kind === "counter";
-    const body = documentMarkup(ui, record, def, {thermalReceipt:thermal});
-    const prepared = printMarkup(record, body);
+    const pages = documentPages(ui, record, def, {thermalReceipt:thermal});
+    const prepared = printMarkup(record, pages.join(""));
     content.innerHTML = `
-      ${thermal ? `<div class="receipt-preview">${prepared}</div>` : body}
+      ${thermal ? `<div class="receipt-preview">${prepared}</div>` : pages[0]}
       ${recordHistory(ui, record)}
       <div class="entry-modal-actions">
         ${posted && allowed("delete") ? button(ui, "remove", "Cancel transaction", "trash", "ghost", "F8") : ""}
@@ -405,10 +424,19 @@ function renderDocument(section, kind, ui) {
           ${posted && allowed("edit") ? button(ui, "edit", "Edit transaction", "edit", "primary", "F4") : ""}
         </div>
       </div>`;
+    if (pages.length > 1) {
+      const pagination = createPagination("Bill", index => {
+        content.querySelector(".invoice-sheet").outerHTML = pages[index];
+        pagination.update(index, pages.length);
+        pagination.root.scrollIntoView({block: "nearest"});
+      }, {exactPages: true});
+      content.prepend(pagination.root);
+      pagination.update(0, pages.length);
+    }
     const modal = ui.modal({ title: thermal ? "Counter sale · 80 mm" : "Transaction details", content, wide: !thermal });
     modal.dialog.addEventListener("close", () => {
       if (!page.isConnected || entry.childElementCount) return;
-      if (!fromLedger(record) || !ui.returnToLedger()) renderEditor();
+      if (!fromLedger(record) || !ui.returnToLedger()) restoreEditor();
     }, {once:true});
     const actions = {
       remove: () => cancel(record, () => { modal.close(); parent?.render(); }),
@@ -1414,6 +1442,10 @@ function renderDocument(section, kind, ui) {
   }
 
   async function canReplaceDraft() {
+    if (!drafts) {
+      drafts = draftStore(ui, kind, entry);
+      if (drafts.recovered) restoreEditor();
+    }
     if (editor.original === editor.data?.()) return true;
     return await ui.confirm("Discard the changes to the current transaction?", {
       title: "Discard changes", confirmLabel: "Discard changes", cancelLabel: "Keep editing"
@@ -1434,8 +1466,8 @@ function renderDocument(section, kind, ui) {
     browse,
     preserveEntry: true,
     busy: () => editor.busy?.(),
-    saveDraft: drafts.enabled ? () => editor.saveDraft?.() : null,
-    discard: () => drafts.discard(),
+    saveDraft: ui.demo.draftEnabled() ? () => editor.saveDraft?.() : null,
+    discard: () => drafts?.discard() ?? true,
     search: () => editor.search ? editor.search() : browse(),
     add: newEntry,
     edit: async () => {
@@ -1443,7 +1475,7 @@ function renderDocument(section, kind, ui) {
         if (await canReplaceDraft()) renderEditor(lastSaved);
       } else browse();
     },
-    refresh: () => { if (editor.original === editor.data?.()) renderEditor(editing); else updatePreviewNotice(); },
+    refresh: () => { if (!drafts) restoreEditor(); else if (editor.original === editor.data?.()) renderEditor(editing); else updatePreviewNotice(); },
     save: () => editor.save?.(),
     print: () => lastSaved ? print(lastSaved) : ui.toast("Open a saved transaction to print it.", "info"),
     remove: () => lastSaved ? cancel(lastSaved) : browse()
@@ -1468,29 +1500,30 @@ function renderDocument(section, kind, ui) {
     editor.updateTotals?.();
   });
   ui.setActions(actions);
-  const recovered = drafts.recovered;
   const id = ui.params?.id || ui.params?.documentId;
   const selected = id || ui.params?.number ? ui.demo.browse({
     kind, printNames:true, ...(id ? {id} : {number:ui.params.number})
   }).rows[0] : null;
-  // A report link only needs the bill. Load the edit form and its lookups on demand.
-  if (selected && !recovered) {
+  // Opening a bill from a report does not require loading a draft or its editor.
+  if (selected) {
     requestAnimationFrame(() => { if (page.isConnected) detail(selected); });
     return page;
   }
-  const original = recovered?.id ? ui.demo.browse({kind, id:recovered.id}).rows[0] : null;
-  const stale = recovered?.id && (!original || original.status !== "posted" || original.updatedAt !== recovered.expectedUpdatedAt);
-  renderEditor(original || (stale ? {id:recovered.id} : null), ui.params?.payeeId, recovered, stale);
-  if (recovered) {
-    if (stale) {
-      ui.toast("The saved voucher changed. The older draft cannot overwrite it.", "error");
-    } else ui.toast("Unposted draft recovered. Check the date and amounts before saving.", "info");
+  function restoreEditor() {
+    drafts ??= draftStore(ui, kind, entry);
+    const recovered = drafts.recovered;
+    const original = recovered?.id ? ui.demo.browse({kind, id:recovered.id}).rows[0] : null;
+    const stale = recovered?.id && (!original || original.status !== "posted" || original.updatedAt !== recovered.expectedUpdatedAt);
+    renderEditor(original || (stale ? {id:recovered.id} : null), ui.params?.payeeId, recovered, stale);
+    if (recovered) {
+      if (stale) {
+        ui.toast("The saved voucher changed. The older draft cannot overwrite it.", "error");
+      } else ui.toast("Unposted draft recovered. Check the date and amounts before saving.", "info");
+    }
+    if (kind === "payment" && ui.params?.expense && !recovered) requestAnimationFrame(() => editor.expense?.());
   }
-  if (kind === "payment" && ui.params?.expense && !recovered) requestAnimationFrame(() => editor.expense?.());
-
-  if (selected) {
-    requestAnimationFrame(() => { if (page.isConnected) detail(selected); });
-  } else if (ui.params?.query) {
+  restoreEditor();
+  if (ui.params?.query) {
     requestAnimationFrame(() => { if (page.isConnected) browse(); });
   }
   return page;

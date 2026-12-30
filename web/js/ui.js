@@ -80,16 +80,19 @@ export function escape(value) {
   }[character]));
 }
 
-let moneyFormat;
+const moneyFormats = new Map();
 
 export function money(value, currency = 'PKR', precision = 2) {
-  if (moneyFormat?.currency !== currency || moneyFormat?.precision !== precision) {
-    const formatter = new Intl.NumberFormat('en-PK', {
+  const key = currency + ':' + precision;
+  let formatter = moneyFormats.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat('en-PK', {
       style: 'currency', currency, currencyDisplay: 'code', minimumFractionDigits: precision, maximumFractionDigits: precision
     });
-    moneyFormat = { currency, precision, formatter };
+    if (moneyFormats.size >= 32) moneyFormats.clear();
+    moneyFormats.set(key, formatter);
   }
-  return moneyFormat.formatter.format(Number(value) || 0);
+  return formatter.format(Number(value) || 0);
 }
 
 export function negativeMoney(ui, value) {
